@@ -7015,8 +7015,22 @@ class DirectWriteTextRenderer : public GdiTextRenderer {
                 uint8_t* dst = cv.px + size_t(ty + j) * cv.stride + size_t(tx) * 4;
                 const uint8_t* src = row(j);
                 if (color.a == 255) {
-                    std::memcpy(dst, src, size_t(cols) * 4);
-                    for (int i = 0; i < cols; ++i) dst[i * 4 + 3] = 255;
+                    // Copy RGB and restore opaque alpha in one pass, rather than
+                    // memcpy followed by strided byte stores over the same row.
+                    int i = 0;
+#if defined(AINO_CPU_SSE2)
+                    const __m128i alpha = _mm_set1_epi32(int(0xff000000u));
+                    for (; i + 4 <= cols; i += 4) {
+                        const __m128i pixels = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + size_t(i) * 4));
+                        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + size_t(i) * 4), _mm_or_si128(pixels, alpha));
+                    }
+#endif
+                    for (; i < cols; ++i) {
+                        uint32_t pixel;
+                        std::memcpy(&pixel, src + size_t(i) * 4, 4);
+                        pixel |= 0xff000000u;
+                        std::memcpy(dst + size_t(i) * 4, &pixel, 4);
+                    }
                     continue;
                 }
                 for (int i = 0; i < cols; ++i, dst += 4, src += 4) {
@@ -9769,9 +9783,9 @@ void Ui::draw_text(const std::string& text, const Rect& box, const Color& c, con
         return;
     }
 
-    // 无换行的单行文字直接测量、定位和绘制。
+    // 左对齐不依赖文字宽度；避免测量和绘制重复查询同一串字形。
     if (!st.wrap && text.find('\n') == std::string::npos) {
-        const float tw = impl->text->measure(text, pfs, weight);
+        const float tw = st.align == Align::Left ? 0.f : impl->text->measure(text, pfs, weight);
         float x = pb.x;
         if (st.align == Align::Center)     x = pb.cx() - tw * 0.5f;
         else if (st.align == Align::Right) x = pb.right() - tw;
@@ -9806,7 +9820,7 @@ void Ui::draw_text(const std::string& text, const Rect& box, const Color& c, con
     for (int i = i0; i <= i1; ++i) {
         const std::string& ln = lines[size_t(i)];
         if (ln.empty()) continue;
-        const float tw = impl->text->measure(ln, pfs, weight);
+        const float tw = st.align == Align::Left ? 0.f : impl->text->measure(ln, pfs, weight);
         float x = pb.x;
         if (st.align == Align::Center)     x = pb.cx() - tw * 0.5f;
         else if (st.align == Align::Right) x = pb.right() - tw;
@@ -15200,6 +15214,7 @@ inline float scrollbar_alpha(Ui::Impl* ui, uint64_t id, bool hot, bool moved) {
 // 比"翻一页"更好预测，也少一次点击）。拖动时鼠标可以离开视口 —— 后端已经
 // SetCapture，down[0] 仍然成立。返回鼠标是否在热区上（用来加深颜色）。
 inline bool scrollbar_interact(Ui::Impl* ui, uint64_t id, const Rect& box, float max_offset, float& offset) {
+    if (ui->measure_on) return false;
     const ScrollbarGeom g = scrollbar_geom(box, offset, max_offset);
     const Input& kin = ui->input;
     const uint64_t sid = scrollbar_slot(id, "scrollgrab");
@@ -15295,6 +15310,12 @@ ScrollScope Ui::scroll(const Rect& box, float content_h) {
         repaint();
     }
     off = detail::clampf(off, 0.0f, sc.max_offset);
+    // Overlay input must precede full-width child controls; drawing still happens
+    // at scope exit. Update the offset before selecting virtual rows this frame.
+    if (!impl->measure_on && sc.max_offset > 0.0f && (kin.pressed[0] || impl->active != 0)
+        && (impl->active == detail::scrollbar_slot(sc.id, "scrollgrab")
+            || !impl->deeper_scroll_has_pointer(depth, kin.mouse.x, kin.mouse.y)))
+        detail::scrollbar_interact(impl, sc.id, box, sc.max_offset, off);
     sc.offset = off;
 
     Ui::Impl::ScrollCtx ctx;
@@ -15398,6 +15419,9 @@ float Ui::scroll_visible(const Rect& box, int count, float item_h, int* first, i
         repaint();
     }
     off = detail::clampf(off, 0.0f, max_off);
+    // Low-level virtual lists also draw their children before scroll_bar().
+    if (!impl->measure_on && max_off > 0.0f && (kin.pressed[0] || impl->active != 0))
+        detail::scrollbar_interact(impl, id, box, max_off, off);
     if (count == 0 || item_h <= 0.01f) return off;
 
     int i0 = int(std::floor(off / item_h));

@@ -84,6 +84,7 @@ build\perf_scroll.exe 2000 1800 virtual 37.375
 ```
 
 参数依次为总行数、采样帧数、`virtual`（仅提交可见行；其他值提交全部行）、每帧逻辑位移。
+可选第五个参数为标题说明的重复次数（0～64），用于比较较长文本的成本，默认 0。
 工具预热 30 帧后输出进程 CPU 时间/帧、同步渲染时间/帧及填充、文字分项；吞吐量不代表屏幕实际呈现 FPS。
 
 品牌资源使用 `python tools/build_icons.py` 从 `assets/aino_icon.svg` 内嵌原图生成 PNG 与多尺寸 ICO。

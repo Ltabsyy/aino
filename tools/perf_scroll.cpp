@@ -14,11 +14,16 @@ int main(int argc, char** argv) {
     const int frames = argc > 2 ? std::max(120, std::atoi(argv[2])) : 600;
     const bool virtualized = argc > 3 && std::string(argv[3]) == "virtual";
     const float scroll_step = argc > 4 ? std::max(.125f, float(std::atof(argv[4]))) : 44.f;
+    const int title_repeats = argc > 5 ? std::max(0, std::min(64, std::atoi(argv[5]))) : 0;
     aino::WindowConfig cfg{960, 720, "aino scroll performance"};
     aino::Window window(cfg);
     if (!window.ok()) return 2;
     std::vector<std::string> names;
-    for (int i = 0; i < count; ++i) names.push_back("Item " + std::to_string(i) + u8" · 配置状态");
+    for (int i = 0; i < count; ++i) {
+        names.push_back("Item " + std::to_string(i) + u8" · 配置状态");
+        for (int j = 0; j < title_repeats; ++j)
+            names.back() += u8" · 保留完整项目名称与配置说明";
+    }
     int index = 0;
     double fill_us = 0, text_us = 0;
     auto draw = [&](aino::Ui& ui) {

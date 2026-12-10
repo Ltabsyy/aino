@@ -1,0 +1,228 @@
+{
+  "date": "2026-12-10",
+  "os": "Windows-10-10.0.19044-SP0",
+  "baseline_commit": "5b875b44bf35f438fe4f97dc4274065e2ed53b0c",
+  "baseline_header_sha256": "e7ffa6dadb0a48d3a2fe75ef6eab603dd85e5dd79ec826aeea19ae4241933fd0",
+  "after_header_sha256": "daccb8a1a2dfad2ac0e1d0d2f7e076ab17ccd9944e78a5257ccb087aa2bbfed6",
+  "workload": "Windows production Window.render, 960x720 logical, 150% DPI, 2000 virtual rows, 30 warmup frames; three alternating runs. Not displayed FPS or Android CPU.",
+  "runs": [
+    {
+      "rows": 2000,
+      "frames": 2400,
+      "virtual": true,
+      "dpi": 1.5,
+      "cpu_ms_frame": 1.02214,
+      "wall_ms_frame": 1.08948,
+      "fill_us_frame": 167.99,
+      "text_us_frame": 205.6,
+      "build": "baseline",
+      "repeat": 0,
+      "step": 44
+    },
+    {
+      "rows": 2000,
+      "frames": 2400,
+      "virtual": true,
+      "dpi": 1.5,
+      "cpu_ms_frame": 1.01562,
+      "wall_ms_frame": 1.08877,
+      "fill_us_frame": 168.37,
+      "text_us_frame": 206.18,
+      "build": "after",
+      "repeat": 0,
+      "step": 44
+    },
+    {
+      "rows": 2000,
+      "frames": 2400,
+      "virtual": true,
+      "dpi": 1.5,
+      "cpu_ms_frame": 0.96354,
+      "wall_ms_frame": 1.06773,
+      "fill_us_frame": 166.6,
+      "text_us_frame": 198.09,
+      "build": "after",
+      "repeat": 1,
+      "step": 44
+    },
+    {
+      "rows": 2000,
+      "frames": 2400,
+      "virtual": true,
+      "dpi": 1.5,
+      "cpu_ms_frame": 0.98958,
+      "wall_ms_frame": 1.05325,
+      "fill_us_frame": 165.99,
+      "text_us_frame": 197.5,
+      "build": "baseline",
+      "repeat": 1,
+      "step": 44
+    },
+    {
+      "rows": 2000,
+      "frames": 2400,
+      "virtual": true,
+      "dpi": 1.5,
+      "cpu_ms_frame": 1.00911,
+      "wall_ms_frame": 1.0482,
+      "fill_us_frame": 165.29,
+      "text_us_frame": 198.37,
+      "build": "baseline",
+      "repeat": 2,
+      "step": 44
+    },
+    {
+      "rows": 2000,
+      "frames": 2400,
+      "virtual": true,
+      "dpi": 1.5,
+      "cpu_ms_frame": 0.96354,
+      "wall_ms_frame": 1.0554,
+      "fill_us_frame": 166.14,
+      "text_us_frame": 197.84,
+      "build": "after",
+      "repeat": 2,
+      "step": 44
+    },
+    {
+      "rows": 2000,
+      "frames": 1800,
+      "virtual": true,
+      "dpi": 1.5,
+      "cpu_ms_frame": 1.51042,
+      "wall_ms_frame": 1.56023,
+      "fill_us_frame": 288.91,
+      "text_us_frame": 615.35,
+      "build": "baseline",
+      "repeat": 0,
+      "step": 37.375
+    },
+    {
+      "rows": 2000,
+      "frames": 1800,
+      "virtual": true,
+      "dpi": 1.5,
+      "cpu_ms_frame": 1.51042,
+      "wall_ms_frame": 1.56133,
+      "fill_us_frame": 289.55,
+      "text_us_frame": 614.75,
+      "build": "after",
+      "repeat": 0,
+      "step": 37.375
+    },
+    {
+      "rows": 2000,
+      "frames": 1800,
+      "virtual": true,
+      "dpi": 1.5,
+      "cpu_ms_frame": 1.54514,
+      "wall_ms_frame": 1.57141,
+      "fill_us_frame": 292.51,
+      "text_us_frame": 618.61,
+      "build": "after",
+      "repeat": 1,
+      "step": 37.375
+    },
+    {
+      "rows": 2000,
+      "frames": 1800,
+      "virtual": true,
+      "dpi": 1.5,
+      "cpu_ms_frame": 1.54514,
+      "wall_ms_frame": 1.57552,
+      "fill_us_frame": 289.44,
+      "text_us_frame": 619.56,
+      "build": "baseline",
+      "repeat": 1,
+      "step": 37.375
+    },
+    {
+      "rows": 2000,
+      "frames": 1800,
+      "virtual": true,
+      "dpi": 1.5,
+      "cpu_ms_frame": 1.53646,
+      "wall_ms_frame": 1.57717,
+      "fill_us_frame": 291.5,
+      "text_us_frame": 622.83,
+      "build": "baseline",
+      "repeat": 2,
+      "step": 37.375
+    },
+    {
+      "rows": 2000,
+      "frames": 1800,
+      "virtual": true,
+      "dpi": 1.5,
+      "cpu_ms_frame": 1.52778,
+      "wall_ms_frame": 1.60879,
+      "fill_us_frame": 295.7,
+      "text_us_frame": 625.16,
+      "build": "after",
+      "repeat": 2,
+      "step": 37.375
+    }
+  ],
+  "screenshots": [
+    {
+      "page": "buttons",
+      "dark": false,
+      "size": [
+        1770,
+        1140
+      ],
+      "different_pixels": 0,
+      "bbox": null,
+      "outside_scrollbars_bbox": null
+    },
+    {
+      "page": "buttons",
+      "dark": true,
+      "size": [
+        1770,
+        1140
+      ],
+      "different_pixels": 870,
+      "bbox": [
+        1755,
+        142,
+        1767,
+        217
+      ],
+      "outside_scrollbars_bbox": null
+    },
+    {
+      "page": "advanced",
+      "dark": false,
+      "size": [
+        1770,
+        1140
+      ],
+      "different_pixels": 6964,
+      "bbox": [
+        345,
+        262,
+        1767,
+        961
+      ],
+      "outside_scrollbars_bbox": null
+    },
+    {
+      "page": "advanced",
+      "dark": true,
+      "size": [
+        1770,
+        1140
+      ],
+      "different_pixels": 5844,
+      "bbox": [
+        345,
+        262,
+        1767,
+        961
+      ],
+      "outside_scrollbars_bbox": null
+    }
+  ],
+  "interaction_execution": "Not executed: native computer-use pipe unavailable; regression probe compiled only per AGENTS.md."
+}

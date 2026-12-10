@@ -163,6 +163,61 @@ int main() {
         check(std::fabs(ui.scroll_offset(kBox) - hit) < 0.5f, "S10 点轨道后松手不回弹");
     }
 
+    // ---------------------------------------------------------------- 虚拟列表与整行按钮
+    {
+        Harness h(&surf);
+        auto& ui = h.ui;
+        int selected = -1, first_drawn = -1, drawn = 0;
+        auto list_frame = [&](float y, bool down, bool pressed, bool released, bool low_level = false, float x = 0) {
+            ui.begin_frame(260, 160, 1.f / 60, 1);
+            ui.impl->input.mouse = {x > 0 ? x : kBox.right() - 4, y};
+            ui.impl->input.down[0] = down;
+            ui.impl->input.pressed[0] = pressed;
+            ui.impl->input.released[0] = released;
+            first_drawn = -1;
+            drawn = 0;
+            auto row = [&](int i, const aino::Rect& r) {
+                if (first_drawn < 0) first_drawn = i;
+                ++drawn;
+                if (ui.button("row " + std::to_string(i), r)) selected = i;
+            };
+            if (low_level) {
+                int first = 0, last = -1;
+                const float offset = ui.scroll_visible(kBox, 10000, 20, &first, &last);
+                ui.push_clip(kBox);
+                for (int i = first; i <= last; ++i)
+                    row(i, {kBox.x, kBox.y + i * 20.f - offset, kBox.w, 20});
+                ui.pop_clip();
+                ui.scroll_bar(kBox, 200000);
+            } else {
+                ui.scroll(kBox, 10000, 20, row);
+            }
+            ui.end_frame();
+        };
+        for (bool low_level : {false, true}) {
+            selected = -1;
+            ui.scroll_to_index(kBox, 0, 20, 10000);
+            list_frame(kBox.y + 14, true, true, false, low_level);
+            check(ui.impl->active == aino::detail::scrollbar_slot(ui.impl->widget_id("scroll", kBox), "scrollgrab"),
+                  "virtual scrollbar captures before full-width row buttons");
+            list_frame(kBox.y + 50, true, false, false, low_level);
+            check(first_drawn > 4000 && first_drawn < 6000 && drawn <= 6,
+                  "drag updates virtual row range in the same frame and preserves virtualization");
+            list_frame(kBox.bottom() + 40, true, false, false, low_level);
+            check(first_drawn == 9995, "virtual scrollbar drag outside reaches final row");
+            list_frame(kBox.bottom() + 40, false, false, true, low_level);
+            check(ui.impl->active == 0 && selected == -1, "scrollbar release does not select a row");
+            ui.scroll_to_index(kBox, 0, 20, 10000);
+            list_frame(kBox.y + 80, true, true, false, low_level);
+            check(first_drawn > 8000, "virtual scrollbar track click takes priority over row buttons");
+            list_frame(kBox.y + 80, false, false, true, low_level);
+            ui.scroll_to_index(kBox, 0, 20, 10000);
+            list_frame(kBox.y + 50, true, true, false, low_level, kBox.x + 30);
+            list_frame(kBox.y + 50, false, false, true, low_level, kBox.x + 30);
+            check(selected == 2, "row body remains clickable outside the scrollbar track");
+        }
+    }
+
     // ---------------------------------------------------------------- 无溢出 / 边界
     {
         Harness h(&surf);
