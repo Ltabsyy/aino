@@ -1,0 +1,180 @@
+{
+  "date": "2026-12-10",
+  "os": "Windows-10-10.0.19044-SP0",
+  "baseline_commit": "5f52f44b46d4d1b91e95c53b3316c2a647fc72e7",
+  "baseline_header_sha256": "c715b45d62d83c38f00b1af9b5e64fe3dc31d05e227bc1d335b2c7d4d9c22609",
+  "after_header_sha256": "e7ffa6dadb0a48d3a2fe75ef6eab603dd85e5dd79ec826aeea19ae4241933fd0",
+  "workload": "Windows production Window.render, 960x720 logical, 150% DPI, 2000 rows, virtualized, 30 warmup frames, three alternating runs; unthrottled rendering CPU cost, not displayed FPS.",
+  "scenes": {
+    "wheel": {
+      "before_cpu_ms_frame": 2.77995,
+      "after_cpu_ms_frame": 1.19792,
+      "reduction_percent": 56.90857749240094,
+      "runs": [
+        {
+          "rows": 2000,
+          "frames": 2400,
+          "virtual": true,
+          "dpi": 1.5,
+          "cpu_ms_frame": 3.08594,
+          "wall_ms_frame": 3.24882,
+          "fill_us_frame": 249.5,
+          "text_us_frame": 2048.22,
+          "build": "baseline",
+          "repeat": 0,
+          "step": 44
+        },
+        {
+          "rows": 2000,
+          "frames": 2400,
+          "virtual": true,
+          "dpi": 1.5,
+          "cpu_ms_frame": 1.26953,
+          "wall_ms_frame": 1.3106,
+          "fill_us_frame": 211.26,
+          "text_us_frame": 280.27,
+          "build": "after",
+          "repeat": 0,
+          "step": 44
+        },
+        {
+          "rows": 2000,
+          "frames": 2400,
+          "virtual": true,
+          "dpi": 1.5,
+          "cpu_ms_frame": 1.19792,
+          "wall_ms_frame": 1.23808,
+          "fill_us_frame": 194.37,
+          "text_us_frame": 253.11,
+          "build": "after",
+          "repeat": 1,
+          "step": 44
+        },
+        {
+          "rows": 2000,
+          "frames": 2400,
+          "virtual": true,
+          "dpi": 1.5,
+          "cpu_ms_frame": 2.68229,
+          "wall_ms_frame": 2.81705,
+          "fill_us_frame": 203.6,
+          "text_us_frame": 1751.15,
+          "build": "baseline",
+          "repeat": 1,
+          "step": 44
+        },
+        {
+          "rows": 2000,
+          "frames": 2400,
+          "virtual": true,
+          "dpi": 1.5,
+          "cpu_ms_frame": 2.77995,
+          "wall_ms_frame": 3.06053,
+          "fill_us_frame": 216.99,
+          "text_us_frame": 1839.63,
+          "build": "baseline",
+          "repeat": 2,
+          "step": 44
+        },
+        {
+          "rows": 2000,
+          "frames": 2400,
+          "virtual": true,
+          "dpi": 1.5,
+          "cpu_ms_frame": 1.10026,
+          "wall_ms_frame": 1.16375,
+          "fill_us_frame": 183.73,
+          "text_us_frame": 235.38,
+          "build": "after",
+          "repeat": 2,
+          "step": 44
+        }
+      ]
+    },
+    "fractional": {
+      "before_cpu_ms_frame": 2.49132,
+      "after_cpu_ms_frame": 1.72743,
+      "reduction_percent": 30.662058667694232,
+      "runs": [
+        {
+          "rows": 2000,
+          "frames": 1800,
+          "virtual": true,
+          "dpi": 1.5,
+          "cpu_ms_frame": 2.22222,
+          "wall_ms_frame": 2.37505,
+          "fill_us_frame": 302.72,
+          "text_us_frame": 1322.39,
+          "build": "baseline",
+          "repeat": 0,
+          "step": 37.375
+        },
+        {
+          "rows": 2000,
+          "frames": 1800,
+          "virtual": true,
+          "dpi": 1.5,
+          "cpu_ms_frame": 1.66667,
+          "wall_ms_frame": 1.70035,
+          "fill_us_frame": 306.36,
+          "text_us_frame": 668.24,
+          "build": "after",
+          "repeat": 0,
+          "step": 37.375
+        },
+        {
+          "rows": 2000,
+          "frames": 1800,
+          "virtual": true,
+          "dpi": 1.5,
+          "cpu_ms_frame": 1.72743,
+          "wall_ms_frame": 1.79005,
+          "fill_us_frame": 321.12,
+          "text_us_frame": 691.43,
+          "build": "after",
+          "repeat": 1,
+          "step": 37.375
+        },
+        {
+          "rows": 2000,
+          "frames": 1800,
+          "virtual": true,
+          "dpi": 1.5,
+          "cpu_ms_frame": 2.49132,
+          "wall_ms_frame": 2.62164,
+          "fill_us_frame": 331.24,
+          "text_us_frame": 1473.91,
+          "build": "baseline",
+          "repeat": 1,
+          "step": 37.375
+        },
+        {
+          "rows": 2000,
+          "frames": 1800,
+          "virtual": true,
+          "dpi": 1.5,
+          "cpu_ms_frame": 2.60417,
+          "wall_ms_frame": 2.73165,
+          "fill_us_frame": 347.67,
+          "text_us_frame": 1550.69,
+          "build": "baseline",
+          "repeat": 2,
+          "step": 37.375
+        },
+        {
+          "rows": 2000,
+          "frames": 1800,
+          "virtual": true,
+          "dpi": 1.5,
+          "cpu_ms_frame": 1.74479,
+          "wall_ms_frame": 1.80113,
+          "fill_us_frame": 333.42,
+          "text_us_frame": 726.2,
+          "build": "after",
+          "repeat": 2,
+          "step": 37.375
+        }
+      ]
+    }
+  }
+}

@@ -75,6 +75,17 @@ CPU 同时给出单逻辑核与整机口径；内存每约 50 ms 采样工作集
 官网/Wiki 使用 `python tools/build_site.py` 打包到 `build/site/`，只依赖 Python 标准库。
 本地预览直接启动静态服务器，不使用回归工具；打包与 GitHub Pages 发布方法见 [网站说明](../site/README.md)。
 
+滚动绘制的单工况性能采样使用 `tools/perf_scroll.cpp`，不接入 CTest。在 MSVC 开发者命令行中：
+
+```bat
+cl /nologo /std:c++17 /utf-8 /EHsc /O2 /DNDEBUG /I. tools\perf_scroll.cpp /Fe:build\perf_scroll.exe user32.lib gdi32.lib ole32.lib windowscodecs.lib
+build\perf_scroll.exe 2000 2400 virtual 44
+build\perf_scroll.exe 2000 1800 virtual 37.375
+```
+
+参数依次为总行数、采样帧数、`virtual`（仅提交可见行；其他值提交全部行）、每帧逻辑位移。
+工具预热 30 帧后输出进程 CPU 时间/帧、同步渲染时间/帧及填充、文字分项；吞吐量不代表屏幕实际呈现 FPS。
+
 品牌资源使用 `python tools/build_icons.py` 从 `assets/aino_icon.svg` 内嵌原图生成 PNG 与多尺寸 ICO。
 仅这个资源生成步骤需要 Pillow（`python -m pip install Pillow`），普通构建使用已提交资源。
 PNG 与 ICO 使用一致的可见轮廓和留白；ICO 包含 16、20、24、32、40、48、64、96、128、256 像素图层。
