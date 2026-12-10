@@ -5371,13 +5371,16 @@ inline void raster_poly(Canvas& cv, const std::vector<Vec2>& pts, const Color& c
         ymin = std::min(ymin, pts[i].y);
         ymax = std::max(ymax, pts[i].y);
     }
-    const int y0 = std::max(0, int(std::floor(ymin)));
-    const int y1 = std::min(cv.h, int(std::ceil(ymax)) + 1);
+    const int y0 = std::max(cv.clipped ? std::max(0, cv.clip_y0) : 0, int(std::floor(ymin)));
+    const int y1 = std::min(cv.clipped ? std::min(cv.h, cv.clip_y1) : cv.h, int(std::ceil(ymax)) + 1);
     if (y1 <= y0) return;
 
-    std::vector<float> xs;            // 本子采样行的交点
-    std::vector<Vec2>  spans;         // 配对后的实心段 (x=xl, y=xr)
-    std::vector<float> cov;           // 本扫描线的水平覆盖累加
+    // Polygon rasterization runs in the UI thread and often repeats for the
+    // same visible controls while scrolling. Keep scratch capacity between
+    // calls to avoid allocating vectors on every frame.
+    thread_local std::vector<float> xs;            // 本子采样行的交点
+    thread_local std::vector<Vec2>  spans;         // 配对后的实心段 (x=xl, y=xr)
+    thread_local std::vector<float> cov;           // 本扫描线的水平覆盖累加
     for (int py = y0; py < y1; ++py) {
         spans.clear();
         float mn = 1e9f, mx = -1e9f;
@@ -5403,8 +5406,8 @@ inline void raster_poly(Canvas& cv, const std::vector<Vec2>& pts, const Color& c
             }
         }
         if (mx <= mn) continue;
-        const int px0 = std::max(0, int(std::floor(mn)));
-        const int px1 = std::min(cv.w, int(std::ceil(mx)));
+        const int px0 = std::max(cv.clipped ? std::max(0, cv.clip_x0) : 0, int(std::floor(mn)));
+        const int px1 = std::min(cv.clipped ? std::min(cv.w, cv.clip_x1) : cv.w, int(std::ceil(mx)));
         if (px1 <= px0) continue;
 
         // 恒覆盖带：所有实心段都完整盖住 [x, x+1] 的那一段。
@@ -5477,12 +5480,26 @@ inline std::vector<Vec2> star_points(float cx, float cy, int spikes, float r_out
 inline void raster_circle(Canvas& cv, float cx, float cy, float radius, const Color& c) {
     int y0 = std::max(0, int(std::floor(cy - radius - 1)));
     int y1 = std::min(cv.h, int(std::ceil(cy + radius + 1)));
+    if (cv.clipped) { y0 = std::max(y0, cv.clip_y0); y1 = std::min(y1, cv.clip_y1); }
     for (int y = y0; y < y1; ++y) {
         float dy = (float(y) + 0.5f) - cy;
         float half = std::sqrt(std::max(0.0f, radius * radius - dy * dy));
         int x0 = std::max(0, int(std::floor(cx - half - 1)));
         int x1 = std::min(cv.w, int(std::ceil(cx + half + 1)));
+        if (cv.clipped) { x0 = std::max(x0, cv.clip_x0); x1 = std::min(x1, cv.clip_x1); }
+        if (x1 <= x0) continue;
+        int solid0 = x0, solid1 = x0;
+        if (c.a == 255 && radius > 0.5f) {
+            // Exact full-coverage interior; preserve the original distance
+            // calculation for every edge pixel and translucent circle.
+            const float inner = radius - 0.5f;
+            const float span = std::sqrt(std::max(0.0f, inner * inner - dy * dy));
+            solid0 = std::max(x0, int(std::ceil(cx - span - 0.5f)));
+            solid1 = std::min(x1, int(std::floor(cx + span - 0.5f)) + 1);
+            if (solid1 > solid0) cv.fill_row_fast(y, solid0, solid1, c);
+        }
         for (int x = x0; x < x1; ++x) {
+            if (solid1 > solid0 && x >= solid0 && x < solid1) { x = solid1 - 1; continue; }
             float dx = (float(x) + 0.5f) - cx;
             float d = std::sqrt(dx * dx + dy * dy);
             float cov = clampf(radius + 0.5f - d, 0.0f, 1.0f);
