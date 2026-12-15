@@ -111,6 +111,20 @@ int main() {
     App app;
     f.frame([] {});
     {
+        Fixture glass;
+        App state;
+        const Rect body(20, 20, 320, 340);
+        auto draw = [&] { draw_frosted_panel(glass.ui, state, body); };
+        glass.key(aino::KEY_TAB, draw);
+        const auto id = glass.ui.impl->widget_id("gallery_glass", Rect(body.x, body.y, body.w, 148), 0,
+            uint64_t(reinterpret_cast<uintptr_t>(&state.glass_panel)));
+        expect(glass.ui.focused_id() == reinterpret_cast<void*>(uintptr_t(id)),
+               "Tab focuses the draggable gallery glass panel");
+        const float before = state.glass_x;
+        glass.key(aino::KEY_RIGHT, draw);
+        expect(state.glass_x > before, "arrow key moves the focused gallery glass panel");
+    }
+    {
         int requests = 0;
         f.ui.impl->request_repaint = [&] { ++requests; };
         expect(f.ui.request_next_frame() && requests == 1,

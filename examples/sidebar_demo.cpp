@@ -151,6 +151,7 @@ int main() {
     cfg.min_width = 680;
     cfg.height = 680;
     cfg.min_height = 480;
+    cfg.anim_fps = 90.0f;
     cfg.title = "aino · 侧边栏切换";
     aino::Window win(cfg);
     if (!win.ok())

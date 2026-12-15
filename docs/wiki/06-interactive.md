@@ -45,8 +45,11 @@ void  ui.set_focus(void* id);      // 强制移焦
 ```
 
 启用且可见的交互控件按提交顺序参与 Tab / Shift+Tab 遍历；Enter / Space 激活聚焦控件。
+页签、分段项、评分星、搜索清除按钮及日历翻月按钮会显示键盘焦点；焦点与选中状态独立。
+部分露出的页签被键盘聚焦时会尽量滚动到视口内。
 `input` / `textarea` 保留编辑按键；slider 和分割器支持方向键、Home / End，Shift 调大步长。
 菜单支持上下方向、Home / End、PageUp / PageDown 和 Escape；长列表随焦点或滚轮移动视口。
+可拖动玻璃面板支持方向键移动，按住 Shift 加快移动。
 禁用控件不参与激活，拖动中禁用会取消捕获；系统无障碍桥接尚未实现。
 
 **点击空白会失焦**：`input`/`textarea` 会检测「按下位置不在自己身上」并主动 `drop_focus`。
@@ -198,7 +201,7 @@ bool input(std::string* value, const Rect& box, const Style& st = Style());
 |---|---|
 | 返回 | `true` = 文本发生了变化；仅移动光标或选区不返回 true |
 | 底色 | `st.bg` → 否则浅色 `window_bg`，深色白色 alpha 20 |
-| 描边 | `st.border_color` → 否则 `separator`，1px；顶部内阴影，聚焦时叠外焦点环 |
+| 描边 | `st.border_color` → 否则 `separator`，1px；顶部内阴影，聚焦时叠焦点环（贴近裁剪边界时向内适配） |
 | 圆角 | `theme.radius`（6） |
 | `pad_x` | **8** |
 | 字号 | `theme.font_size` |

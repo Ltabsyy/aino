@@ -106,6 +106,8 @@ void glass(const Rect& r, float radius = 12, const Style& st = Style());
 `glass` 组合背景模糊、材质、边缘与投影，`Style().blur(12)` 控制模糊半径，
 `background(c)` 可覆盖材质色。第二个参数是圆角半径。
 先画背景，再调用模糊/材质，最后绘制前景内容。
+需要可拖动面板时可使用 `GlassPanel`；其标题区支持 Tab 聚焦和方向键移动，
+Shift 加快移动，`set_drag_height(0)` 禁用拖动与键盘焦点。
 
 这是一种背景模糊近似，不具备液态玻璃的折射、色散或系统合成效果。
 没有先绘制背景时不会凭空产生背景细节。

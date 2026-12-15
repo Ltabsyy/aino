@@ -45,7 +45,9 @@ void docs_01() {
 
 // ---- 01-quickstart：窗口控制与主题 ----
 void docs_01_window() {
-    aino::Window win(aino::WindowConfig{1120, 720, "标题"});
+    aino::WindowConfig cfg{1120, 720, "标题"};
+    cfg.anim_fps = 30.0f;
+    aino::Window win(cfg);
     win.ok(); win.ui(); win.set_title("新标题"); win.set_size(1280, 800);
     (void)win.width(); (void)win.height(); (void)win.dpi_scale();
     win.set_anim_fps(30.0f);

@@ -474,13 +474,15 @@ void draw_frosted_panel(Ui &ui, App &a, Rect b) {
     const float travel_y = preview.h - panel_h;
     Rect panel{preview.x + travel_x * a.glass_x, preview.y + travel_y * a.glass_y, panel_w, panel_h};
     const auto &input = ui.raw_input();
+    bool glass_focused = false;
     if (!ui.measuring()) {
-        const bool hovered = ui.hovered(panel);
-        if (input.pressed[0] && hovered) {
+        const uint64_t id = ui.impl->widget_id("gallery_glass", preview, 0,
+            uint64_t(reinterpret_cast<uintptr_t>(&a.glass_panel)));
+        const auto hit = aino::detail::interact(ui.impl, id, panel, true);
+        if (hit.pressed) {
             a.glass_dragging = true;
             a.glass_grab_x = input.mouse.x - panel.x;
             a.glass_grab_y = input.mouse.y - panel.y;
-            ui.set_focus(nullptr);
         }
         if (!input.down[0])
             a.glass_dragging = false;
@@ -490,7 +492,19 @@ void draw_frosted_panel(Ui &ui, App &a, Rect b) {
             panel.x = preview.x + travel_x * a.glass_x;
             panel.y = preview.y + travel_y * a.glass_y;
         }
-        if (hovered || a.glass_dragging)
+        const Rect visible = ui.impl->clip_logic_on ? panel.intersect(ui.impl->clip_logic_cur) : panel;
+        glass_focused = !visible.empty() && aino::detail::is_focused(ui.impl, id)
+            && !ui.impl->gate_blocked_here(visible);
+        if (glass_focused) {
+            const Vec2 movement = aino::detail::keyboard_move(input);
+            if (travel_x > 0)
+                a.glass_x = std::clamp(a.glass_x + movement.x / travel_x, 0.0f, 1.0f);
+            if (travel_y > 0)
+                a.glass_y = std::clamp(a.glass_y + movement.y / travel_y, 0.0f, 1.0f);
+            panel.x = preview.x + travel_x * a.glass_x;
+            panel.y = preview.y + travel_y * a.glass_y;
+        }
+        if (hit.hovered || a.glass_dragging)
             ui.set_cursor(aino::Cursor::Hand);
     }
     const bool dark = ui.theme().is_dark();
@@ -503,6 +517,8 @@ void draw_frosted_panel(Ui &ui, App &a, Rect b) {
         ui.glass(panel, a.glass_corner, glass_style);
     label(ui, "磨砂面板", {panel.x + 16, panel.y + 12, panel.w - 32, 22}, 13, false, 600);
     label(ui, "拖动面板移动", {panel.x + 16, panel.y + 38, panel.w - 32, 20}, 11);
+    if (glass_focused)
+        aino::detail::paint_focus_ring(ui, panel, a.glass_corner, ui.theme().focus_ring);
     ui.pop_clip();
     const char *titles[] = {"模糊半径", "材质浓度", "圆角半径"};
     float *values[] = {&a.glass_blur, &a.glass_opacity, &a.glass_corner};

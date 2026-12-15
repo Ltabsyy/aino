@@ -182,7 +182,11 @@ Windows 等待内核事件与线程消息，X11/Wayland 同时等待原生连接
 `ui.request_next_frame()`。自定义动画在需要推进时调用 `ui.request_animation_frame()`，
 只续一帧；全局连续动画使用 `ui.set_animating(true)`，动画结束时必须关闭。
 `ui.request_next_frame()` 在帧回调期间返回 `false`，避免回调无条件续帧。
-`win.set_anim_fps(30)` 限制动画自请求帧的频率，不限制输入响应。
+`cfg.anim_fps` 可在创建时设置帧率上限；默认 `0` 跟随显示器刷新率，非零有限值
+钳制到 1–240，并同时设置指针移动反馈上限；非有限值会输出诊断并被忽略。
+运行时可调用 `win.set_anim_fps()`，
+再用 `win.set_move_fps()` 单独调整指针移动反馈。它们只影响 `run()` 的按需调度，
+不会启动持续绘制，也不限制手动 `render()`。
 
 ```cpp
 aino::WindowConfig cfg;
@@ -192,10 +196,10 @@ cfg.title = "aino";
 cfg.resizable = true;
 cfg.center = true;
 cfg.high_dpi = true;
+cfg.anim_fps = 30; // 默认 0：跟随显示器刷新率
 aino::Window win(cfg);
 win.set_title("新标题");
 win.set_size(1280, 800);
-win.set_anim_fps(30);
 ```
 
 `cfg.icon_path`：Windows 读取 `.ico`；macOS 设置应用图标；X11 设置 `_NET_WM_ICON`。

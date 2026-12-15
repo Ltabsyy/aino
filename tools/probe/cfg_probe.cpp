@@ -10,6 +10,7 @@
 #include "../../aino.hpp"
 
 #include <cstdio>
+#include <limits>
 #include <string>
 
 int g_pass = 0, g_fail = 0;
@@ -183,6 +184,47 @@ static void test_refresh_period() {
           "explicit animation frame rate stays independent of display changes");
 }
 
+static void test_configured_frame_rate() {
+    aino::WindowConfig cfg;
+    cfg.width = 400; cfg.height = 300;
+    cfg.anim_fps = 30.0f;
+    aino::Window window(cfg);
+    check(window.ok(), "configured frame rate window created");
+    if (!window.ok()) return;
+    check(window.impl->anim_budget_us == 33333 && window.impl->move_budget_us == 33333,
+          "configured animation frame rate also initializes pointer rate");
+    window.impl->display_refresh(144);
+    check(window.impl->anim_budget_us == 33333 && window.impl->move_budget_us == 33333,
+          "configured frame rate survives display refresh changes");
+    window.set_move_fps(20);
+    check(window.impl->anim_budget_us == 33333 && window.impl->move_budget_us == 50000,
+          "runtime pointer rate can override configured default");
+    window.set_anim_fps(60);
+    check(window.impl->anim_budget_us == 16667 && window.impl->move_budget_us == 16667,
+          "runtime animation rate overrides configuration and resets pointer rate");
+
+    cfg.anim_fps = 1000.0f;
+    aino::Window clamped(cfg);
+    check(clamped.ok(), "clamped frame rate window created");
+    if (clamped.ok())
+        check(clamped.impl->anim_budget_us == 4167 && clamped.impl->move_budget_us == 4167,
+              "configured frame rate uses the setter's upper limit");
+
+    cfg.anim_fps = -10.0f;
+    aino::Window minimum(cfg);
+    check(minimum.ok(), "minimum frame rate window created");
+    if (minimum.ok())
+        check(minimum.impl->anim_budget_us == 1000000 && minimum.impl->move_budget_us == 1000000,
+              "nonzero configured frame rate uses the setter's lower limit");
+
+    cfg.anim_fps = std::numeric_limits<float>::quiet_NaN();
+    aino::Window invalid(cfg);
+    check(invalid.ok(), "non-finite frame rate leaves the window usable");
+    if (invalid.ok())
+        check(!invalid.impl->anim_fps_explicit && !invalid.impl->move_fps_explicit,
+              "non-finite configured frame rate leaves display-following enabled");
+}
+
 int main() {
     test_font_name();
     test_min_max();
@@ -190,6 +232,7 @@ int main() {
     test_not_resizable();
     test_dpi_constraints();
     test_refresh_period();
+    test_configured_frame_rate();
     std::printf("=== 通过 %d 项，失败 %d 项 ===\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

@@ -141,7 +141,8 @@ cmake --build build --config Release --target aino_primitives_demo
 与 `aino::aino` 使用；0.5.6 接受同一 0.5 系列中 0.5.4 起的兼容版本请求。
 完整接入与发布验收方法见[快速开始](docs/wiki/01-quickstart.md)。
 
-`win.run(frame_cb)` 管理主循环，窗口按需重绘；动画与后台数据更新方式见
+`win.run(frame_cb)` 管理主循环，窗口按需重绘；`WindowConfig::anim_fps` 可设置动画帧率上限，
+默认跟随显示器。动画与后台数据更新方式见
 [快速开始](docs/wiki/01-quickstart.md)。
 
 图片可使用 `aino::Image` 加载一次，再通过 `ui.draw_image(image, box)` 绘制；

@@ -214,6 +214,49 @@ static void test_nav_item() {
     check(bar, "选中态应画出左侧指示条");
 }
 
+static void test_clipped_focus_rings() {
+    Harness h;
+    Ui& ui = h.ui;
+    const Rect box(40, 50, 120, 36);
+    std::string value;
+    for (float scale : {1.0f, 1.25f, 1.5f, 2.0f}) {
+        ui.impl->scale = scale;
+        const auto blue_at = [&](float x, float y) {
+            const Color p = h.px(int(x * scale), int(y * scale));
+            return int(p.b) - int(p.r) > 15;
+        };
+        const auto focus = [&](uint64_t id) {
+            ui.impl->focus = reinterpret_cast<void*>(static_cast<uintptr_t>(id));
+            ui.impl->focus_id = id;
+            ui.impl->focus_by_mouse = false;
+        };
+        for (bool input : {false, true}) {
+            ui.clear(Color::white());
+            const uint64_t id = input
+                ? ui.impl->widget_id("input", box, 0, uint64_t(reinterpret_cast<uintptr_t>(&value)))
+                : ui.impl->widget_id("navitem", box, aino::detail::hash_string(""));
+            focus(id);
+            ui.push_clip(Rect(40, 40, 120, 60));
+            if (input) ui.input(&value, box);
+            else ui.nav_item("", false, box);
+            ui.pop_clip();
+            check(blue_at(42, 68) && blue_at(158, 68) &&
+                  blue_at(100, 52) && blue_at(100, 84),
+                  "focus ring remains complete inside a tight clip at each DPI");
+            check(!blue_at(39, 68) && !blue_at(161, 68),
+                  "focus ring does not escape its clip");
+        }
+
+        ui.clear(Color::white());
+        focus(ui.impl->widget_id("navitem", box, aino::detail::hash_string("")));
+        ui.push_clip(Rect(40, 60, 120, 40));
+        ui.nav_item("", false, box);
+        ui.pop_clip();
+        check(!blue_at(100, 60) && blue_at(100, 84),
+              "partially scrolled-out item remains clipped instead of drawing a false edge");
+    }
+}
+
 // -----------------------------------------------------------------------------
 //  4. text_height / alert_height：验证测量高度足以容纳实际墨迹。
 // -----------------------------------------------------------------------------
@@ -407,6 +450,7 @@ int main() {
     test_shadow();
     test_text_wrap();
     test_nav_item();
+    test_clipped_focus_rings();
     test_measured_height();
     test_directwrite();
     test_cached_directwrite_pixels();

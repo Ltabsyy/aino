@@ -208,6 +208,221 @@ static void test_keyboard_focus() {
     check(ui.focused_id() == reinterpret_cast<void*>(uintptr_t(first_id)), "Shift+Tab 反向遍历");
 }
 
+static void test_keyboard_focus_indicators() {
+    for (bool dark : {false, true}) {
+        Surface s(400, 180);
+        Harness h(&s);
+        h.ui.set_theme(dark ? aino::Theme::dark() : aino::Theme::light());
+        Driver d{h.ui, 400, 180};
+        int selected = 0;
+        const Rect box(20, 30, 200, 30);
+        auto draw = [&] {
+            h.ui.clear(h.ui.theme().window_bg);
+            h.ui.segmented({"Light", "Dark"}, &selected, box);
+        };
+        d.idle(draw);
+        const auto before = s.at(70, 32);
+        d.key(aino::KEY_TAB, draw);
+        const auto first_focus = h.ui.focused_id();
+        d.idle(draw);
+        const auto focused = s.at(70, 32);
+        check(std::abs(int(focused.r) - int(before.r)) > 30,
+              "selected segment has a contrasting keyboard focus indicator");
+        d.key(aino::KEY_TAB, draw);
+        d.idle(draw);
+        const auto other = s.at(170, 31);
+        check(int(other.b) - int(other.r) > 15 && selected == 0,
+              "Tab indicates the unselected segment without changing selection");
+        d.key(aino::KEY_SPACE, draw);
+        check(selected == 1, "Space selects the focused segment");
+        d.key(aino::KEY_TAB, draw, true);
+        check(h.ui.focused_id() == first_focus && selected == 1,
+              "Shift+Tab moves focus back without changing selection");
+    }
+    {
+        Surface s(400, 180);
+        Harness h(&s);
+        Driver d{h.ui, 400, 180};
+        int selected = 0;
+        auto draw = [&] { h.ui.segmented({"A", "B"}, &selected, {20, 30, 200, 30}, aino::Style().off()); };
+        d.key(aino::KEY_TAB, draw);
+        check(!h.ui.focused_id(), "disabled segmented control is skipped by Tab");
+    }
+    {
+        Surface s(400, 180);
+        Harness h(&s);
+        Driver d{h.ui, 400, 180};
+        int clicked = -1;
+        auto draw = [&] { h.ui.clear(aino::Color::white()); h.ui.button_group({"A", "B"}, &clicked, {20, 30, 200, 30}); };
+        d.key(aino::KEY_TAB, draw);
+        d.idle(draw);
+        const auto p = s.at(120, 45);
+        check(int(p.b) - int(p.r) > 15, "group separator cannot overwrite a focused item's indicator");
+    }
+    {
+        Surface s(400, 180);
+        Harness h(&s);
+        Driver d{h.ui, 400, 180};
+        int selected = 0;
+        const Rect box(20, 30, 220, 32);
+        auto draw = [&] { h.ui.clear(aino::Color::white()); h.ui.tabs({"A", "B"}, &selected, box); };
+        d.key(aino::KEY_TAB, draw);
+        d.idle(draw);
+        const auto p = s.at(35, 31);
+        check(int(p.b) - int(p.r) > 15, "keyboard-focused tab paints a visible indicator");
+    }
+    {
+        Surface s(400, 180);
+        Harness h(&s);
+        Driver d{h.ui, 400, 180};
+        int selected = 0;
+        const Rect box(20, 30, 150, 32);
+        aino::TabOptions options;
+        options.max_width = 70;
+        auto draw = [&] { h.ui.tabs({"First", "Second", "Third"}, &selected, box, options, aino::Style()); };
+        d.key(aino::KEY_TAB, draw);
+        d.key(aino::KEY_TAB, draw);
+        d.key(aino::KEY_TAB, draw);
+        d.idle(draw);
+        const auto base = h.ui.impl->widget_id("tabs", box);
+        check(h.ui.impl->flags[base * 47u + 3u] > 0.0f,
+              "partially visible tab scrolls into view when reached by Tab");
+    }
+    {
+        Surface s(400, 180);
+        Harness h(&s);
+        Driver d{h.ui, 400, 180};
+        std::string text = "query";
+        const Rect box(20, 40, 200, 30);
+        auto draw = [&] { h.ui.clear(aino::Color::white()); h.ui.search_field(&text, box); };
+        d.key(aino::KEY_TAB, draw);
+        d.idle(draw);
+        const auto p = s.at(205, 46);
+        check(int(p.b) - int(p.r) > 15, "search clear button shows its keyboard focus");
+        d.key(aino::KEY_ENTER, draw);
+        const auto input_id = h.ui.impl->widget_id("input", box, 0, uint64_t(reinterpret_cast<uintptr_t>(&text)));
+        check(text.empty() && h.ui.focused_id() == reinterpret_cast<void*>(uintptr_t(input_id)),
+              "keyboard clear returns focus to the search input");
+    }
+    {
+        Surface s(400, 180);
+        Harness h(&s);
+        Driver d{h.ui, 400, 180};
+        int stars = 0;
+        auto draw = [&] { h.ui.clear(aino::Color::white()); h.ui.rating(&stars, 5, {20, 30, 130, 24}); };
+        d.key(aino::KEY_TAB, draw);
+        d.idle(draw);
+        const auto p = s.at(31, 29);
+        check(int(p.b) - int(p.r) > 15, "focused rating star paints an indicator");
+        d.key(aino::KEY_SPACE, draw);
+        check(stars == 1, "Space activates the focused rating star");
+    }
+    {
+        Surface s(400, 180);
+        Harness h(&s);
+        Driver d{h.ui, 400, 180};
+        int page = 0;
+        const Rect box(20, 30, 200, 30);
+        auto draw = [&] { h.ui.pagination(&page, 3, box); };
+        d.key(aino::KEY_TAB, draw);
+        const auto base = h.ui.impl->widget_id("pagination", box);
+        const Rect first_page(75, 30, 30, 30);
+        const auto id = h.ui.impl->widget_id("pg", first_page, base + 1u);
+        check(h.ui.focused_id() == reinterpret_cast<void*>(uintptr_t(id)),
+              "Tab skips the unavailable previous-page button");
+    }
+    {
+        Surface s(400, 340);
+        Harness h(&s);
+        Driver d{h.ui, 400, 340};
+        int year = 2026, month = 6, day = 15;
+        auto draw = [&] { h.ui.clear(aino::Color::white()); h.ui.calendar(&year, &month, &day, {20, 20, 280, 260}); };
+        d.key(aino::KEY_TAB, draw);
+        d.idle(draw);
+        const auto p = s.at(36, 25);
+        check(int(p.b) - int(p.r) > 15, "calendar month arrow shows keyboard focus");
+        d.key(aino::KEY_ENTER, draw);
+        check(month == 5, "Enter activates the focused calendar month arrow");
+    }
+    {
+        Surface s(400, 180);
+        Harness h(&s);
+        Driver d{h.ui, 400, 180};
+        std::string code;
+        auto draw = [&] { h.ui.clear(aino::Color::white()); h.ui.input_otp(&code, 6, {20, 30, 220, 40}); };
+        d.key(aino::KEY_TAB, draw);
+        d.type("123456", draw);
+        d.idle(draw);
+        const auto p = s.at(205, 36);
+        check(code == "123456" && int(p.b) - int(p.r) > 15,
+              "completed OTP retains a visible focus indicator on the final cell");
+    }
+    {
+        Surface s(400, 220);
+        Harness h(&s);
+        Driver d{h.ui, 400, 220};
+        const Rect viewport(20, 20, 180, 90);
+        float offset = 0;
+        auto draw = [&] {
+            h.ui.clear(aino::Color::white());
+            auto scroll = h.ui.scroll(viewport, 300);
+            offset = scroll.offset;
+        };
+        d.key(aino::KEY_TAB, draw);
+        d.idle(draw);
+        const auto p = s.at(194, 21);
+        check(int(p.b) - int(p.r) > 15, "focused scrollbar remains visible with a focus indicator");
+        d.key(aino::KEY_DOWN, draw);
+        d.idle(draw);
+        check(std::fabs(offset - 44.0f) < 0.01f, "Down scrolls the focused viewport");
+        d.key(aino::KEY_PAGEDOWN, draw);
+        d.idle(draw);
+        check(offset > 44.0f, "Page Down advances the focused viewport");
+        d.key(aino::KEY_END, draw);
+        d.idle(draw);
+        check(std::fabs(offset - 210.0f) < 0.01f, "End reaches the bottom of the focused viewport");
+        d.key(aino::KEY_HOME, draw);
+        d.idle(draw);
+        check(offset == 0.0f, "Home returns the focused viewport to the top");
+    }
+    {
+        Surface s(400, 220);
+        Harness h(&s);
+        Driver d{h.ui, 400, 220};
+        auto draw = [&] { auto scroll = h.ui.scroll({20, 20, 180, 90}, 90); };
+        d.key(aino::KEY_TAB, draw);
+        check(!h.ui.focused_id(), "a non-scrolling viewport adds no Tab stop");
+    }
+    {
+        Surface s(400, 220);
+        Harness h(&s);
+        Driver d{h.ui, 400, 220};
+        aino::GlassPanel glass(20);
+        const Rect bounds(60, 40, 120, 70);
+        Rect panel;
+        auto draw = [&] { h.ui.clear(aino::Color::white()); panel = glass.draw(h.ui, bounds); };
+        d.key(aino::KEY_TAB, draw);
+        d.idle(draw);
+        const auto p = s.at(120, 39);
+        check(int(p.b) - int(p.r) > 15, "draggable glass panel shows keyboard focus");
+        d.key(aino::KEY_RIGHT, draw);
+        check(std::fabs(panel.x - 64.0f) < 0.01f, "arrow key moves the focused glass panel");
+        d.key(aino::KEY_RIGHT, draw, true);
+        check(std::fabs(panel.x - 80.0f) < 0.01f, "Shift accelerates glass-panel keyboard movement");
+        d.drag(panel.x + 5, panel.y + 5, panel.x + 25, panel.y + 5, draw);
+        check(std::fabs(panel.x - 100.0f) < 0.01f, "mouse dragging remains available after keyboard movement");
+    }
+    {
+        Surface s(400, 220);
+        Harness h(&s);
+        Driver d{h.ui, 400, 220};
+        aino::GlassPanel glass(0);
+        auto draw = [&] { glass.draw(h.ui, {60, 40, 120, 70}); };
+        d.key(aino::KEY_TAB, draw);
+        check(!h.ui.focused_id(), "glass panel without a drag region is skipped by Tab");
+    }
+}
+
 static void test_sidebar_and_overlay_keyboard() {
     std::printf("[19] Sidebar and Overlay Keyboard\n");
     {
@@ -1124,6 +1339,7 @@ int main() {
     test_hover_card();
     test_no_overflow();
     test_keyboard_focus();
+    test_keyboard_focus_indicators();
     test_sidebar_and_overlay_keyboard();
     test_grapheme_boundaries();
     test_textarea_tab_navigation();

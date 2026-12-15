@@ -3355,6 +3355,7 @@ public:
      * @param st 默认 Style()；支持 blur() 和 background() 设置材质。
      * @return 面板本帧的实际逻辑矩形，子内容须据此定位。
      * @note 应用须跨帧保留同一面板对象；先绘制背景，再调用，再绘制子内容。
+     * 可拖动标题区支持 Tab 聚焦和方向键移动；Shift 加快移动。
      */
     Rect draw(Ui& ui, const Rect& bounds, float radius = 12.0f,
               const Style& st = Style());
@@ -3466,6 +3467,13 @@ struct WindowConfig {
      * @brief Wayland 桌面标识，默认 aino；应与 .desktop 文件名一致，其他后端忽略。
      */
     std::string app_id = "aino";
+
+    /**
+     * @brief 动画重绘频率上限（帧/秒）；默认 0 跟随显示器刷新率。
+     * @note 非零有限值钳制到 1..240，同时设置指针移动反馈上限；非有限值忽略并输出诊断。
+     * 仅影响 run() 的按需调度，不会启动持续重绘，也不限制手动 render()。
+     */
+    float anim_fps = 0.0f;
 };
 
 /**
@@ -8378,9 +8386,19 @@ struct Interact {
     bool clicked = false;    // 本帧完成一次点击
 };
 
+inline Vec2 keyboard_move(const Input& input) {
+    if (input.ctrl() || input.alt() || input.super() || input.any_ctrl_key() || input.any_alt_key())
+        return {};
+    const auto movement = [&](int key) {
+        return float(input.key_times(key)) * (input.shift_of(key) ? 16.0f : 4.0f);
+    };
+    return Vec2(movement(KEY_RIGHT) - movement(KEY_LEFT), movement(KEY_DOWN) - movement(KEY_UP));
+}
+
 inline void grab_focus(Ui::Impl* im, uint64_t id);
 
-inline Interact interact(Ui::Impl* im, uint64_t id, const Rect& r, bool enabled, bool navigation = false) {
+inline Interact interact(Ui::Impl* im, uint64_t id, const Rect& r, bool enabled,
+                         bool navigation = false, bool keyboard_only = false) {
     Interact res;
     // 测量模式只记账：不碰 hot/active/gate，也不产生 hover/click。
     // 否则每帧跑一遍测量就会把交互状态搅乱（按钮可能在测量阶段"被点"）。
@@ -8399,6 +8417,7 @@ inline Interact interact(Ui::Impl* im, uint64_t id, const Rect& r, bool enabled,
         && im->focus_target_ids.insert(id).second) {
         im->focus_targets.push_back({id, im->state_scope_id, focus_box, z, navigation});
     }
+    if (keyboard_only) return res;
     // 键盘按焦点控件的可见区域判定；鼠标可以停在浮层外，激活仍然有效。
     if (enabled && !focus_box.empty() && !im->gate_blocked(z, focus_box.cx(), focus_box.cy())
         && im->focus_id == id && im->focus_scope_id == im->state_scope_id
@@ -9157,37 +9176,53 @@ void Ui::glass(const Rect& r, float radius, const Style& st) {
                   th.corner_smoothing);
 }
 
-Rect GlassPanel::draw(Ui& ui, const Rect& bounds, float radius, const Style& st) {
-    const float min_x = -bounds.x;
-    const float max_x = ui.width() - bounds.right();
-    const float min_y = -bounds.y;
-    const float max_y = ui.height() - bounds.bottom();
-    if (max_x >= min_x) offset_x_ = std::max(min_x, std::min(offset_x_, max_x));
-    else offset_x_ = (ui.width() - bounds.w) * 0.5f - bounds.x;
-    if (max_y >= min_y) offset_y_ = std::max(min_y, std::min(offset_y_, max_y));
-    else offset_y_ = (ui.height() - bounds.h) * 0.5f - bounds.y;
+namespace detail {
+inline bool is_focused(Ui::Impl* im, uint64_t id);
+inline void paint_focus_ring(Ui& ui, const Rect& r, float radius, const Color& ring, bool for_text);
+}
 
+Rect GlassPanel::draw(Ui& ui, const Rect& bounds, float radius, const Style& st) {
+    const float min_x = -bounds.x, max_x = ui.width() - bounds.right();
+    const float min_y = -bounds.y, max_y = ui.height() - bounds.bottom();
+    auto constrain = [&] {
+        offset_x_ = max_x >= min_x ? std::max(min_x, std::min(offset_x_, max_x))
+                                   : (ui.width() - bounds.w) * 0.5f - bounds.x;
+        offset_y_ = max_y >= min_y ? std::max(min_y, std::min(offset_y_, max_y))
+                                   : (ui.height() - bounds.h) * 0.5f - bounds.y;
+    };
+    constrain();
     Rect panel = bounds.offset(offset_x_, offset_y_);
     const Rect drag_area(panel.x, panel.y, panel.w, std::min(panel.h, drag_height_));
+    const uint64_t id = ui.impl->widget_id("glasspanel", bounds, 0,
+        st.identity ? st.identity : uint64_t(reinterpret_cast<uintptr_t>(this)));
+    const bool enabled = !st.disabled && drag_height_ > 0.0f;
+    detail::interact(ui.impl, id, drag_area, enabled, false, true);
     const Input& input = ui.input();
-
-    if (input.pressed[0] && drag_area.contains(input.mouse)) {
+    const bool hovered = enabled && ui.hovered(drag_area);
+    if (input.pressed[0] && hovered) {
         dragging_ = true;
         drag_offset_x_ = input.mouse.x - panel.x;
         drag_offset_y_ = input.mouse.y - panel.y;
         ui.set_focus(nullptr);
     }
-    if (!input.down[0]) dragging_ = false;
+    if (!input.down[0] || !enabled) dragging_ = false;
     if (dragging_ && input.down[0]) {
         offset_x_ = input.mouse.x - drag_offset_x_ - bounds.x;
         offset_y_ = input.mouse.y - drag_offset_y_ - bounds.y;
-        panel = bounds.offset(offset_x_, offset_y_);
     }
-
-    // Keep the title strip attached to the effective panel bounds on every frame.
-    const Rect effective_drag_area(panel.x, panel.y, panel.w, std::min(panel.h, drag_height_));
-    if (effective_drag_area.contains(input.mouse)) ui.set_cursor(Cursor::Hand);
+    const Rect visible = ui.impl->clip_logic_on ? drag_area.intersect(ui.impl->clip_logic_cur) : drag_area;
+    const bool focused = !visible.empty() && detail::is_focused(ui.impl, id)
+        && !ui.impl->gate_blocked_here(visible);
+    if (focused) {
+        const Vec2 movement = detail::keyboard_move(input);
+        offset_x_ += movement.x;
+        offset_y_ += movement.y;
+    }
+    constrain();
+    panel = bounds.offset(offset_x_, offset_y_);
+    if (hovered || dragging_) ui.set_cursor(Cursor::Hand);
     ui.glass(panel, radius, st);
+    if (focused) detail::paint_focus_ring(ui, panel, radius, ui.theme().focus_ring, false);
     return panel;
 }
 
@@ -9968,12 +10003,39 @@ inline void paint_popup_chevrons(Ui& ui, const Rect& box, float pad, const Color
     ui.system_icon(SystemIcon::ChevronDown, Rect::centered(cx, cy + 3.6f, 8, 8), c);
 }
 
+inline void paint_focus_outline(Ui& ui, const Rect& r, float radius, const Color& ring, float outset) {
+    const Canvas* cv = ui.impl->canvas;
+    if (cv && !r.empty()) {
+        const Rect box = ui.impl->xf_phys(r);
+        const Rect outer = ui.impl->xf_phys(r.expand(outset));
+        const float left = float(cv->clipped ? cv->clip_x0 : 0);
+        const float top = float(cv->clipped ? cv->clip_y0 : 0);
+        const float right = float(cv->clipped ? cv->clip_x1 : cv->w);
+        const float bottom = float(cv->clipped ? cv->clip_y1 : cv->h);
+        float fraction = 1.0f;
+        // A one-pixel tolerance accounts for integer clip rounding. Otherwise,
+        // partially scrolled-out controls must still be clipped at the edge.
+        if (box.w > 0.0f && box.x >= left - 1.0f && box.right() <= right + 1.0f) {
+            if (box.x > outer.x) fraction = std::min(fraction, (box.x - left) / (box.x - outer.x));
+            if (outer.right() > box.right())
+                fraction = std::min(fraction, (right - box.right()) / (outer.right() - box.right()));
+        }
+        if (box.h > 0.0f && box.y >= top - 1.0f && box.bottom() <= bottom + 1.0f) {
+            if (box.y > outer.y) fraction = std::min(fraction, (box.y - top) / (box.y - outer.y));
+            if (outer.bottom() > box.bottom())
+                fraction = std::min(fraction, (bottom - box.bottom()) / (outer.bottom() - box.bottom()));
+        }
+        const float max_inset = std::max(0.0f, std::min(r.w, r.h) * 0.5f - 0.5f);
+        outset = std::max(outset * fraction, -max_inset);
+    }
+    ui.stroke_rect(r.expand(outset), ring, std::max(0.0f, radius + outset), 3.0f);
+}
+
 // for_text = 文本类控件（点进去就有环，和系统一致）；其余控件只在键盘焦点时画。
 inline void paint_focus_ring(Ui& ui, const Rect& r, float radius, const Color& ring,
                              bool for_text = false) {
     if (!for_text && ui.impl->focus_by_mouse) return;
-    // 焦点环在控件外绘制，宽度 3pt，不占布局空间。
-    ui.stroke_rect(r.expand(2.0f), ring.scaled_alpha(0.85f), radius + 2.0f, 3.0f);
+    paint_focus_outline(ui, r, radius, ring.scaled_alpha(0.85f), 2.0f);
 }
 
 // 叠加色（th.fill3 / th.fill 这类自带 alpha 的"面"）按 t 淡入。
@@ -11241,11 +11303,8 @@ bool Ui::input(std::string* value, const Rect& box, const Style& st) {
     if (t_hover > 0.01f && !focused) bd = bd.mix(th.label3, t_hover);
     float bw = st.border_width >= 0.0f ? st.border_width : 1.0f;
     if (bw > 0.0f) stroke_rect(box, bd, rad, bw);
-    // 焦点环：macOS 是**外面**一圈 3px 的强调色光晕，不是把边框染蓝变粗。
-    if (focused && !bare) {
-        // 焦点环使用低透明度强调色。
-        stroke_rect(box.outset(3.0f), th.focus_ring.scaled_alpha(0.5f), rad + 3.0f, 3.0f);
-    }
+    if (focused && !bare)
+        detail::paint_focus_outline(*this, box, rad, th.focus_ring.scaled_alpha(0.5f), 3.0f);
 
     // IME 预编辑串（拼音）。它不是 value 的一部分，所以单独量宽、单独画：
     // 画在 caret 处、带下划线，caret 顺延到它后面，看上去才是"字还没定"。
@@ -11600,6 +11659,7 @@ bool Ui::tabs_impl(const std::vector<std::string>& labels, int* index, const Rec
         const float side = std::min(24.0f, std::min(inner.h, inner.w * 0.25f));
         viewport.w = std::max(0.0f, inner.w - side * 2.0f - 4.0f);
         const uint64_t offset_id = base_id * 47u + 3u, selection_id = base_id * 47u + 4u;
+        const uint64_t focus_id = base_id * 47u + 5u;
         const float max_offset = std::max(0.0f, total_w - viewport.w);
         offset = std::max(0.0f, std::min(impl->flags[offset_id], max_offset));
         const float selection = float(*index + 2);
@@ -11609,6 +11669,22 @@ bool Ui::tabs_impl(const std::vector<std::string>& labels, int* index, const Rec
             offset = std::min(start, std::max(offset, end - viewport.w));
         }
         impl->flags[selection_id] = selection;
+        if (!impl->measure_on) {
+            int focused_index = -1;
+            if (!st.disabled && !impl->focus_by_mouse) {
+                for (size_t i = 0; i < labels.size(); ++i) {
+                    const uint64_t id = impl->widget_id("tab", Rect(), 0, detail::hash_combine(base_id, uint64_t(i) + 1));
+                    if (detail::is_focused(impl, id)) { focused_index = int(i); break; }
+                }
+            }
+            const float focus = float(focused_index + 1);
+            if (focused_index >= 0 && impl->flags[focus_id] != focus) {
+                const float start = xs[size_t(focused_index)] - inner.x;
+                const float end = start + ws[size_t(focused_index)];
+                offset = std::min(start, std::max(offset, end - viewport.w));
+            }
+            impl->flags[focus_id] = focus;
+        }
         for (int direction : {-1, 1}) {
             const Rect arrow(inner.right() - side * (direction < 0 ? 2.0f : 1.0f),
                              inner.cy() - side * 0.5f, side, side);
@@ -11623,6 +11699,7 @@ bool Ui::tabs_impl(const std::vector<std::string>& labels, int* index, const Rec
     } else if (!pill) {
         impl->flags.erase(base_id * 47u + 3u);
         impl->flags.erase(base_id * 47u + 4u);
+        if (!impl->measure_on) impl->flags.erase(base_id * 47u + 5u);
     }
 
     if (pill) {
@@ -11633,6 +11710,9 @@ bool Ui::tabs_impl(const std::vector<std::string>& labels, int* index, const Rec
         fill_rect_s(container, container_bg, rad, 0.35f);
     }
 
+    Rect focused_tab;
+    float focused_radius = 0.0f;
+    bool focused_selected_pill = false;
     push_clip(viewport);
     for (size_t i = 0; i < labels.size(); ++i) {
         Rect item(xs[i] - offset, inner.y, ws[i], inner.h);
@@ -11693,12 +11773,26 @@ bool Ui::tabs_impl(const std::vector<std::string>& labels, int* index, const Rec
         }
         if (closable) text_box.w = std::max(0.0f, text_box.w - 22.0f);
         draw_text(labels[i], text_box, c, ts);
+        if (detail::is_focused(impl, id) && !impl->focus_by_mouse) {
+            focused_tab = pill ? (segmented_control ? item : item.inset(2.0f, 2.0f))
+                               : hit.inset(2.0f, 2.0f);
+            focused_radius = pill ? std::min(focused_tab.h * 0.5f, rad) : 6.0f;
+            focused_selected_pill = pill && *index == int(i);
+        }
         if (closable) {
             Style button_style = Style().ghost().id(detail::hash_combine(id, 0x636c6f7365ull));
             button_style.disabled = st.disabled;
             if (icon_button("", close, button_style)) *options.close_index = int(i);
             system_icon(SystemIcon::Close, close.inset(close_side * 0.28f),
                         th.label2.scaled_alpha(st.disabled ? 0.45f : 1.0f));
+        }
+    }
+    if (!focused_tab.empty()) {
+        detail::paint_focus_ring(*this, focused_tab, focused_radius, th.focus_ring);
+        if (focused_selected_pill) {
+            const Color selected = !st.border_color.is_none() ? st.border_color : th.tint;
+            stroke_rect(focused_tab.inset(2.0f), detail::on_color(selected).scaled_alpha(0.9f),
+                        std::max(0.0f, focused_radius - 2.0f), 1.0f);
         }
     }
     pop_clip();
@@ -11969,10 +12063,12 @@ bool Ui::search_field(std::string* value, const Rect& box, const Style& st) {
     if (s.pad_x < 0.0f)  s.pad_x  = 26.0f;                // 给放大镜让位
     const bool has_clear = !value->empty();
     const Rect cr(box.right() - box.h, box.y, box.h, box.h);
+    const uint64_t clear_id = impl->widget_id("searchclear", box, 0,
+        st.identity ? st.identity : uint64_t(reinterpret_cast<uintptr_t>(value)));
     detail::Interact ci;
     // 清除键与输入框重叠，必须先认领按下事件，避免被整个输入框的热区吞掉。
     if (has_clear)
-        ci = detail::interact(impl, impl->widget_id("searchclear", box, 0, st.identity ? st.identity : uint64_t(reinterpret_cast<uintptr_t>(value))), cr, !st.disabled);
+        ci = detail::interact(impl, clear_id, cr, !st.disabled);
     bool changed = input(value, box, s);
 
     // 禁用时放大镜跟着文字一起淡到 45%：只淡文字、图标还是满色的话，看着像
@@ -11994,10 +12090,14 @@ bool Ui::search_field(std::string* value, const Rect& box, const Style& st) {
             cross.a = uint8_t(float(cross.a) * dim);
         }
         detail::paint_clear_badge(*this, cr.cx(), cr.cy(), 7.0f, badge, cross);
+        if (detail::is_focused(impl, clear_id))
+            detail::paint_focus_ring(*this, Rect::centered(cr.cx(), cr.cy(), 14.0f, 14.0f), 7.0f, th.focus_ring);
         if (ci.clicked) {
             value->clear();
             impl->caret = 0;
             impl->sel_anchor = 0;
+            detail::grab_focus(impl, impl->widget_id("input", box, 0,
+                st.identity ? st.identity : uint64_t(reinterpret_cast<uintptr_t>(value))));
             changed = true;
             repaint();
         }
@@ -12626,6 +12726,8 @@ bool Ui::rating(int* value, int max_stars, const Rect& box, const Style& st) {
                 detail::raster_line(*impl->canvas, p0.x, p0.y, p1.x, p1.y, hc, impl->px(1.0f));
             }
         }
+        if (detail::is_focused(impl, id))
+            detail::paint_focus_ring(*this, sr, std::min(5.0f, size * 0.25f), th.focus_ring);
     }
     return changed;
 }
@@ -13455,8 +13557,8 @@ inline bool contains_ci(const std::string& hay, const std::string& needle) {
 // 返回 true = 本帧被点击。把视觉收在一处，是为了让三种用法的外观永远一致 ——
 // 复制三份最容易出的问题就是改了一处忘另外两处。
 inline bool group_cell(Ui& ui, Ui::Impl* im, uint64_t id, const Rect& r, const std::string& text,
-                       bool on, float fs, float outer_rad, const Style& st,
-                       bool selectable, bool divider) {
+                       bool on, float fs, const Style& st,
+                       bool selectable, bool divider, Rect& focused) {
     const Theme& th = im->theme;
     Interact in = interact(im, id, r, !st.disabled);
     if (in.hovered) ui.set_cursor(Cursor::Arrow);
@@ -13495,7 +13597,7 @@ inline bool group_cell(Ui& ui, Ui::Impl* im, uint64_t id, const Rect& r, const s
     ts.valign = VAlign::Middle;
     ui.draw_text(text, r, fg, ts);
 
-    if (is_focused(im, id)) paint_focus_ring(ui, r, outer_rad, th.focus_ring);
+    if (is_focused(im, id) && !im->focus_by_mouse) focused = r;
     return in.clicked;
 }
 
@@ -13563,6 +13665,7 @@ bool Ui::toggle_group(const std::vector<std::string>& items, int* index,
     fill_rect(box, !st.bg.is_none() ? st.bg : th.track_well(), rad);
 
     bool changed = false;
+    Rect focused;
     for (int i = 0; i < n; ++i) {
         const Rect r(box.x + iw * float(i), box.y, iw, box.h);
         const uint64_t id = impl->widget_id("tg_item", r, base + uint64_t(i), st.identity ? base + uint64_t(i) : 0);
@@ -13570,12 +13673,13 @@ bool Ui::toggle_group(const std::vector<std::string>& items, int* index,
         // 分隔线只在两侧都没选中时画：参考资料 kit 的 Separator 会被 Selected 段整块盖住
         const bool div = i > 0 && !on && !(*index == i - 1);
         if (detail::group_cell(*this, impl, id, r, items[size_t(i)], on,
-                               fs, rad, st, true, div)) {
+                               fs, st, true, div, focused)) {
             *index = (*index == i) ? -1 : i;
             changed = true;
             repaint();
         }
     }
+    if (!focused.empty()) detail::paint_focus_ring(*this, focused, rad, th.focus_ring);
     return changed;
 }
 
@@ -13593,18 +13697,20 @@ bool Ui::toggle_group_multi(const std::vector<std::string>& items, std::uint32_t
     fill_rect(box, !st.bg.is_none() ? st.bg : th.track_well(), rad);
 
     bool changed = false;
+    Rect focused;
     for (int i = 0; i < n; ++i) {
         const Rect r(box.x + iw * float(i), box.y, iw, box.h);
         const uint64_t id = impl->widget_id("tgm_item", r, base + uint64_t(i), st.identity ? base + uint64_t(i) : 0);
         const bool on = ((*mask >> i) & 1u) != 0u;
         const bool prev_on = i > 0 && (((*mask >> (i - 1)) & 1u) != 0u);
         if (detail::group_cell(*this, impl, id, r, items[size_t(i)], on,
-                               fs, rad, st, true, i > 0 && !on && !prev_on)) {
+                               fs, st, true, i > 0 && !on && !prev_on, focused)) {
             *mask ^= (1u << i);
             changed = true;
             repaint();
         }
     }
+    if (!focused.empty()) detail::paint_focus_ring(*this, focused, rad, th.focus_ring);
     return changed;
 }
 
@@ -13624,16 +13730,18 @@ bool Ui::button_group(const std::vector<std::string>& items, int* clicked_index,
     fill_rect_s(box, !st.bg.is_none() ? st.bg : th.track_well(), rad, 0.35f);
 
     bool clicked = false;
+    Rect focused;
     for (int i = 0; i < n; ++i) {
         const Rect r(box.x + iw * float(i), box.y, iw, box.h);
         const uint64_t id = impl->widget_id("bg_item", r, base + uint64_t(i), st.identity ? base + uint64_t(i) : 0);
         if (detail::group_cell(*this, impl, id, r, items[size_t(i)], false,
-                               fs, rad, st, false, i > 0)) {
+                               fs, st, false, i > 0, focused)) {
             if (clicked_index) *clicked_index = i;
             clicked = true;
             repaint();
         }
     }
+    if (!focused.empty()) detail::paint_focus_ring(*this, focused, rad, th.focus_ring);
     return clicked;
 }
 
@@ -13784,7 +13892,7 @@ bool Ui::input_otp(std::string* value, int length, const Rect& box, const Style&
 
     for (int i = 0; i < length; ++i) {
         const Rect r(x0 + (cell + gap) * float(i), cy, cell, cell);
-        const bool active = focused && i == cur;
+        const bool active = focused && i == std::min(cur, length - 1);
         fill_rect(r, !st.bg.is_none() ? st.bg : th.window_bg, rad);
         stroke_rect(r, active ? th.focus_ring : th.input_border, rad, active ? 1.6f : 1.0f);
 
@@ -13801,6 +13909,7 @@ bool Ui::input_otp(std::string* value, int length, const Rect& box, const Style&
             // 空格子里的插入点：一闪一闪太费帧，做成静止的竖线
             fill_rect(Rect(r.cx() - 0.75f, r.y + r.h * 0.28f, 1.5f, r.h * 0.44f), fg, 0.0f);
         }
+        if (active) detail::paint_focus_ring(*this, r, rad, th.focus_ring, true);
     }
     return changed;
 }
@@ -14027,7 +14136,8 @@ bool Ui::pagination(int* page, int total_pages, const Rect& box, const Style& st
         }
 
         const uint64_t id = impl->widget_id("pg", r, base + uint64_t(i), st.identity ? base + uint64_t(i) : 0);
-        detail::Interact in = detail::interact(impl, id, r, !st.disabled);
+        const bool available = !st.disabled && (s >= 0 || (s == -1 ? cur > 0 : cur < total - 1));
+        detail::Interact in = detail::interact(impl, id, r, available);
         if (in.hovered) set_cursor(Cursor::Arrow);
         if (in.pressed) detail::grab_focus(impl, id);
 
@@ -14049,11 +14159,10 @@ bool Ui::pagination(int* page, int total_pages, const Rect& box, const Style& st
         if (s < 0) {
             // 上一页 / 下一页使用系统箭头。
             const bool left = (s == -1);
-            const bool enabled = left ? cur > 0 : cur < total - 1;
-            const Color ac = enabled ? th.label : th.label2.with_alpha(110);
+            const Color ac = available ? th.label : th.label2.with_alpha(110);
             system_icon(left ? SystemIcon::Prev : SystemIcon::Next,
                         Rect::centered(r.cx(), r.cy(), 12, 12), ac);
-            if (in.clicked && enabled) { *page = cur + (left ? -1 : 1); changed = true; repaint(); }
+            if (in.clicked && available) { *page = cur + (left ? -1 : 1); changed = true; repaint(); }
         } else {
             char buf[16];
             std::snprintf(buf, sizeof buf, "%d", s + 1);
@@ -14107,6 +14216,7 @@ bool Ui::calendar(int* year, int* month, int* day, const Rect& box, const Style&
         if (t_h > 0.01f) fill_rect(r, th.fill3.scaled_alpha(t_h), rad);
         system_icon(k == 0 ? SystemIcon::Prev : SystemIcon::Next,
                     Rect::centered(r.cx(), r.cy(), 12, 12), th.label2);
+        if (detail::is_focused(impl, id)) detail::paint_focus_ring(*this, r, rad, th.focus_ring);
         if (in.clicked) {
             if (k == 0) { if (--m < 1) { m = 12; --y; } }
             else        { if (++m > 12) { m = 1; ++y; } }
@@ -15098,6 +15208,25 @@ inline ScrollbarDraw scrollbar_draw(Ui& ui, uint64_t id, const Rect& box, float 
     ScrollbarDraw out;
     float& off = im->flags[id];
     off = clampf(off, 0.0f, max_offset);
+    const uint64_t focus_id = scrollbar_slot(id, "scrollfocus");
+    const Rect track = scrollbar_geom(box, off, max_offset).track;
+    if (!im->measure_on) interact(im, focus_id, track, true, false, true);
+    const Rect visible = im->clip_logic_on ? track.intersect(im->clip_logic_cur) : track;
+    const bool focused = !visible.empty() && is_focused(im, focus_id) && !im->gate_blocked_here(visible);
+    if (focused && !im->input.ctrl() && !im->input.alt() && !im->input.super()
+        && !im->input.any_ctrl_key() && !im->input.any_alt_key()) {
+        const Input& keys = im->input;
+        const float page = std::max(44.0f, box.h * 0.85f);
+        float next = off + 44.0f * float(keys.key_times(KEY_DOWN) - keys.key_times(KEY_UP))
+                         + page * float(keys.key_times(KEY_PAGEDOWN) - keys.key_times(KEY_PAGEUP));
+        if (keys.key_hit(KEY_HOME)) next = 0.0f;
+        if (keys.key_hit(KEY_END)) next = max_offset;
+        next = clampf(next, 0.0f, max_offset);
+        if (next != off) {
+            off = next;
+            if (im->request_repaint) im->request_repaint();
+        }
+    }
     const bool hot = scrollbar_interact(im, id, box, max_offset, off);
     off = clampf(off, 0.0f, max_offset);
     out.offset = off;
@@ -15107,10 +15236,12 @@ inline ScrollbarDraw scrollbar_draw(Ui& ui, uint64_t id, const Rect& box, float 
     const bool moved = std::fabs(off - prev) > 0.01f;
     prev = off;
 
-    const float a = scrollbar_alpha(im, id, hot, moved);
+    const float a = std::max(scrollbar_alpha(im, id, hot, moved),
+                             focused && !im->focus_by_mouse ? 0.80f : 0.0f);
     if (a <= 0.01f) return out;
     const ScrollbarGeom g = scrollbar_geom(box, off, max_offset);
     ui.fill_rect(g.thumb, ui.theme().scrollbar.scaled_alpha(a), 3.5f);
+    if (focused) paint_focus_ring(ui, g.thumb, 3.5f, ui.theme().focus_ring);
     out.need_frame = (a < 0.79f);
     return out;
 }
@@ -15515,6 +15646,10 @@ Window::Window(const WindowConfig& cfg) : impl(new Impl()) {
         delete impl; impl = nullptr;
     });
     impl->cfg = cfg;
+    if (!std::isfinite(cfg.anim_fps))
+        std::fprintf(stderr, "[aino] WindowConfig::anim_fps must be finite\n");
+    else if (cfg.anim_fps != 0.0f)
+        set_anim_fps(cfg.anim_fps);
     impl->cfg.font_path = detail::resolve_font_path(cfg.font_path);
     impl->theme = Theme::light();
     // 字体家族名先进主题，再交给后端建文本渲染器 —— 渲染器和主题必须用同一个
