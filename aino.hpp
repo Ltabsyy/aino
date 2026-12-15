@@ -7562,7 +7562,9 @@ struct Ui::Impl {
     bool hover_would_change(float x, float y) const {
         if (active != 0 || input.down[0] || input.down[1] || input.down[2])
             return true;                              // 控件或自定义拖动中：位置会影响画面
-        if (gate_next && focus_id && !focus_by_mouse) return true; // pointer takes over keyboard popup navigation
+        if (gate_next && focus_id && !focus_by_mouse
+            && focus_id == pointer_nav_focus && focus_scope_id == pointer_nav_scope
+            && (x != input.mouse.x || y != input.mouse.y)) return true;
         // Parent regions can contain multiple interactive children. Compare all
         // boundaries so movement between those children cannot be skipped.
         for (const Rect& r : hit_rects)
@@ -7601,6 +7603,9 @@ struct Ui::Impl {
     FocusTarget frame_start_focus;
     bool popup_return_focus_by_mouse = false;
     bool frame_start_focus_by_mouse = false;
+    // Only popups that switch keyboard selection on pointer motion opt in.
+    uint64_t pointer_nav_focus = 0, pointer_nav_scope = 0;
+    uint64_t pointer_nav_next_focus = 0, pointer_nav_next_scope = 0;
 
     void focus_target(const FocusTarget& target, bool by_mouse = false) {
         if (focus_by_mouse != by_mouse && request_repaint) request_repaint();
@@ -8083,6 +8088,7 @@ void Ui::begin_frame(float w, float h, float dt, float dpi) {
     }
     impl->gate_next = false;
     impl->gate_next_allow_n = 0;
+    impl->pointer_nav_next_focus = impl->pointer_nav_next_scope = 0;
     impl->seq = 0;          // 本帧的 z 序从头数
     impl->focus_targets.clear();
     impl->focus_target_ids.clear();
@@ -8213,6 +8219,8 @@ void Ui::end_frame() {
     impl->hot_rect = impl->next_hot_rect;
     impl->hot_rect_valid = (impl->hot != 0 || impl->next_region_hit) && !impl->hot_rect.empty();
     impl->hit_rects.swap(impl->hit_rects_next);
+    impl->pointer_nav_focus = impl->pointer_nav_next_focus;
+    impl->pointer_nav_scope = impl->pointer_nav_next_scope;
 
     // 清掉"本帧一次性"的输入事件
     Input& in = impl->input;
@@ -8351,7 +8359,8 @@ inline float transition_dt(float dt) {
     // Idle time precedes the new interaction; it must not finish its transition.
     return dt > 1.0f / 15.0f ? 1.0f / 60.0f : dt;
 }
-inline float animate_value(Ui::Impl* im, uint64_t id, float target, float speed = 14.0f) {
+inline float animate_value(Ui::Impl* im, uint64_t id, float target, float speed = 14.0f,
+                           int quantized_alpha = -1, float alpha_scale = 1.0f) {
     // 测量不能创建动画状态；否则首次显示时会把选中控件从零重新播放。
     if (im->measure_on) {
         const float* found = im->anim.peek(id);
@@ -8369,6 +8378,16 @@ inline float animate_value(Ui::Impl* im, uint64_t id, float target, float speed 
         return cur;
     }
     cur += d * (1.0f - std::exp(-std::max(speed, 0.0f) * transition_dt(im->dt)));
+    if (quantized_alpha >= 0) {
+        // The caller must use this value only for the same truncated alpha.
+        const auto alpha = [&](float value) {
+            return uint8_t(clampf(float(quantized_alpha) * value * alpha_scale, 0.0f, 255.0f));
+        };
+        if (alpha(cur) == alpha(target)) {
+            cur = target;
+            return cur;
+        }
+    }
     if (im->request_repaint) im->request_repaint();   // 动画没结束，继续要帧
     return cur;
 }
@@ -10239,6 +10258,10 @@ inline PopupChoice popup_choices(Ui& ui, uint64_t id, const Rect& anchor,
         || (!opened && (keys.pressed[0] || keys.pressed[1]) && !list.contains(keys.mouse)
             && !anchor.contains(keys.mouse) && !(keep_open_area && keep_open_area->contains(keys.mouse)));
     if (result.index < 0 && !result.dismissed) {
+        if (navigate) {
+            im->pointer_nav_next_focus = im->focus_id;
+            im->pointer_nav_next_scope = im->focus_scope_id;
+        }
         im->gate_claim(anchor, trigger_z);
         if (keep_open_area) im->gate_claim(*keep_open_area, trigger_z);
         im->gate_claim(list, Ui::Impl::Z_FRAME_END);
@@ -10972,7 +10995,8 @@ bool Ui::nav_item(const std::string& label, bool active, const Rect& box, const 
         impl->navigation_activated = 0;
     }
     if (in.hovered) set_cursor(Cursor::Arrow);
-    const float t_hover  = detail::animate_value(impl, id * 31u + 1u, (in.hovered && !active) ? 1.0f : 0.0f, 20.0f);
+    const float t_hover = detail::animate_value(impl, id * 31u + 1u,
+        (in.hovered && !active) ? 1.0f : 0.0f, 20.0f, th.fill3.a, 0.8f);
     const float t_active = detail::animate_state(impl, id * 31u + 2u, active ? 1.0f : 0.0f, 24.0f);
 
     // 选中底是 **r8**（kit `Item/Small/Selected` 的选中 Frame 是 178×24 r8，
@@ -14966,6 +14990,10 @@ bool Ui::combobox(const std::vector<std::string>& items, int* index,
         repaint();
         return picked;
     }
+    if (focused || child_focused) {
+        impl->pointer_nav_next_focus = impl->focus_id;
+        impl->pointer_nav_next_scope = impl->focus_scope_id;
+    }
     impl->gate_claim(box, z_first);
     impl->gate_claim(list, Impl::Z_FRAME_END);
 
@@ -15350,7 +15378,7 @@ void Ui::end_scroll() {
         const detail::ScrollbarDraw sb =
             detail::scrollbar_draw(*this, ctx.id, ctx.box, ctx.max_offset);
 
-        if (sb.need_frame) repaint();      // 淡出要帧推进，否则停在半透明上
+        if (sb.need_frame) request_frame_in(1.0f / 60.0f);
     }
 
     impl->scroll_stack.pop_back();
@@ -15403,7 +15431,7 @@ void Ui::scroll_bar(const Rect& box, float content_h) {
     if (max_off <= 0.0f) return;
     const detail::ScrollbarDraw sb =
         detail::scrollbar_draw(*this, impl->widget_id("scroll", box), box, max_off);
-    if (sb.need_frame) repaint();
+    if (sb.need_frame) request_frame_in(1.0f / 60.0f);
 }
 
 float Ui::scroll_offset(const Rect& box) const {

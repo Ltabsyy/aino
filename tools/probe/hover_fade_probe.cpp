@@ -197,6 +197,37 @@ static void test_nav_item_fade() {
     check(no_dip(v, v.back(), &d), "淡入无暗闪", d);
 }
 
+static void test_nav_visible_settling() {
+    Surface s(260, 160);
+    Harness h(&s);
+    int requests = 0;
+    h.ui.impl->request_repaint = [&] { ++requests; };
+    auto draw = [&] {
+        h.ui.clear(aino::Color::hex(0xF9F9FA));
+        h.ui.nav_item("item", false, aino::Rect(10, 20, 220, 30));
+    };
+    h.frame(150, 130, s.w, s.h, draw);
+    const auto idle = s.at(150, 35);
+    auto settle = [&](float mouse_y) {
+        int frames = 0;
+        do {
+            requests = 0;
+            h.frame(150, mouse_y, s.w, s.h, draw);
+            ++frames;
+        } while (requests && frames < 60);
+        return frames;
+    };
+    const int fade_in = settle(35);
+    const auto hovered = s.at(150, 35);
+    h.frame(150, 35, s.w, s.h, draw);
+    check(fade_in > 1 && fade_in < 18 && hovered.r == s.at(150, 35).r && hovered.r < idle.r,
+          "导航悬停到达最终可见颜色后不再续帧");
+    const int fade_out = settle(130);
+    const auto restored = s.at(150, 35);
+    check(fade_out > 1 && fade_out < 18 && restored.r == idle.r,
+          "导航悬停淡出回到原色后不再续帧");
+}
+
 // ---------------------------------------------------------------- 4. outline 按钮（描边 + 透明底）
 static void test_outline_fade() {
     std::printf("[4] outline 按钮的 hover 淡入没有暗闪\n");
@@ -268,10 +299,14 @@ static void test_context_menu_pointer_highlight() {
     h.frame(float(x), float(second_y), 400, 300, draw);
     check(!ui.impl->focus_by_mouse && ui.impl->focus_id == aino::detail::popup_item_id(id, 2),
           "keyboard navigation takes over from the pointer candidate");
+    check(ui.impl->hover_would_change(float(x + 1), float(second_y)),
+          "pointer motion wakes a keyboard-navigated menu even within the same row");
     ui.impl->input.mouse_delta = {1, 0};
     h.frame(float(x + 1), float(second_y), 400, 300, draw);
     check(ui.impl->focus_by_mouse && ui.impl->focus_id == aino::detail::popup_item_id(id, 1),
           "pointer movement inside an existing row takes highlight ownership back");
+    check(!ui.impl->hover_would_change(float(x + 2), float(second_y)),
+          "subsequent motion within the same menu row does not repaint");
     ui.impl->input.mouse_delta = {0, 150};
     h.frame(350, 270, 400, 300, draw);
     for (int i = 0; i < 40; ++i) h.frame(350, 270, 400, 300, draw);
@@ -283,6 +318,7 @@ int main() {
     test_state_fill();
     test_button_fade();
     test_nav_item_fade();
+    test_nav_visible_settling();
     test_outline_fade();
     test_idle_transition_restart();
     test_context_menu_pointer_highlight();

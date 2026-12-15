@@ -85,6 +85,31 @@ static void frame(aino::Ui& ui, float mx, float my, bool down, bool pressed, boo
 int main() {
     Surface surf(260, 160);
     {
+        Harness h(&surf);
+        auto& ui = h.ui;
+        int requests = 0;
+        ui.impl->request_repaint = [&] { ++requests; };
+        ui.begin_frame(260, 160, 1.0f / 60.0f, 1.0f);
+        {
+            auto scroll = ui.scroll(kBox, 400);
+            scroll.to(80);
+        }
+        ui.end_frame();
+        check(requests == 1, "滚动条淡出不额外请求立即重绘");
+        check(ui.impl->repaint_timeout_ms() > 0 && ui.impl->repaint_timeout_ms() <= 17,
+              "滚动条淡出使用定时帧");
+
+        requests = 0;
+        ui.begin_frame(260, 160, 1.0f / 60.0f, 1.0f);
+        ui.request_frame_in(0.005f);
+        {
+            auto scroll = ui.scroll(kBox, 400);
+        }
+        ui.end_frame();
+        check(requests == 0 && ui.impl->repaint_timeout_ms() <= 5,
+              "滚动条定时帧不覆盖更早的重绘请求");
+    }
+    {
         const auto tiny = aino::detail::scrollbar_geom({0, 0, 100, 12}, 0, 300);
         check(tiny.thumb.h <= 12 && tiny.thumb.y >= 0 && tiny.thumb.bottom() <= 12,
               "tiny viewport keeps its scrollbar thumb inside its bounds");

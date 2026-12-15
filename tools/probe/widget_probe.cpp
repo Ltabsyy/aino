@@ -489,6 +489,12 @@ static void test_sidebar_and_overlay_keyboard() {
         d.key(aino::KEY_TAB, draw);
         check(h.ui.focused_id() == reinterpret_cast<void*>(uintptr_t(apply_id)),
               "Tab reaches an action inside an open drawer");
+        d.move(content.cx(), content.cy(), draw);
+        d.idle(draw);
+        check(!h.ui.impl->hover_would_change(content.cx() + 1, content.cy()),
+              "drawer pointer motion inside the same control does not force redraws");
+        check(h.ui.impl->hover_would_change(content.right() + 5, content.cy()),
+              "drawer pointer motion across a control boundary still requests a frame");
         d.key(aino::KEY_ENTER, draw);
         check(activated, "Enter activates a drawer action");
         d.key(aino::KEY_ESC, draw);
@@ -1064,6 +1070,11 @@ static void test_combobox() {
     d.type("Ru", draw);
     const std::string q = ui.impl->strings[aino::detail::make_id("combobox", box)];
     check(q == "Ru", "搜索词记下来了", "q=" + q);
+    check(ui.impl->hover_would_change(71.0f, 75.0f),
+          "pointer movement can take over keyboard-filtered combobox navigation");
+    d.move(71.0f, 75.0f, draw);
+    check(ui.impl->focus_by_mouse && !ui.impl->hover_would_change(72.0f, 75.0f),
+          "combobox does not redraw repeatedly once pointer navigation takes over");
 
     d.key(aino::KEY_ENTER, draw);
     check(idx == 1, "回车选中过滤后的第一项（Rust）", "idx=" + std::to_string(idx));
