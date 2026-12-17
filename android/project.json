@@ -1,0 +1,10 @@
+{
+  "name": "aino Gallery",
+  "application_id": "dev.aino.mobilegallery",
+  "version_name": "0.5.6-android.1",
+  "version_code": 3,
+  "sources": [
+    "android/mobile_gallery.cpp"
+  ],
+  "apk_name": "aino-gallery"
+}

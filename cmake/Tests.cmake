@@ -66,3 +66,5 @@ endif()
 aino_add_test(image_sampling tools/probe/image_sampling_probe.cpp)
 aino_add_test(image_sampling_scalar tools/probe/image_sampling_probe.cpp)
 target_compile_definitions(aino_test_image_sampling_scalar PRIVATE AINO_DISABLE_SIMD)
+
+aino_add_test(ime_edits tools/probe/ime_edits_probe.cpp)

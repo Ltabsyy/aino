@@ -1,7 +1,7 @@
 <div align="center">
   <img src="assets/aino_icon.svg" alt="aino logo" width="112">
   <h1>aino</h1>
-  <p><strong>跨平台 C++17 桌面 UI 库</strong></p>
+  <p><strong>跨平台 C++17 UI 库</strong></p>
   <p>单头文件 · 立即模式 · CPU 光栅化 · 事件驱动 · 空闲时阻塞等待</p>
   <p>
     <a href="#quick-start">快速开始</a> ·
@@ -12,7 +12,7 @@
   </p>
 </div>
 
-aino 以原生桌面体验和低空闲开销为目标。核心库集中在 `aino.hpp`，直接使用各平台窗口、
+aino 的桌面端只需 `aino.hpp`，Android 端再加同级的 `android/` 目录。库直接使用各平台窗口、
 字体与系统接口，不依赖第三方 UI 框架。界面采用 macOS 风格，背景材质以 CPU 模糊近似。
 
 ## Screenshots
@@ -45,7 +45,7 @@ Linux 原生 Wayland 组件画廊（实际 CPU 内容画布）：
 - **单头文件**：核心实现位于 `aino.hpp`，C++17，无第三方 UI 依赖。
 - **事件驱动**：无事件时阻塞等待；仅在需要时重绘，空闲时 CPU 占用接近 0。
 - **CPU 光栅化**：自绘几何、图像和材质效果，配合系统字体与窗口后端。
-- **原生平台后端**：Windows Win32 / DirectWrite（CPU 文字渲染，GDI 回退）、macOS Cocoa、Linux X11 / Wayland。
+- **原生平台后端**：Windows Win32 / DirectWrite（CPU 文字渲染，GDI 回退）、macOS Cocoa、Linux X11 / Wayland、Android NativeActivity（实验性）。
 - **完整组件集**：布局、主题、输入控件、表格、图表、浮层与动画等。
 - **图像支持**：PNG、JPEG、BMP 与 GIF 首帧，可加载后复用并绘制。
 
@@ -151,11 +151,42 @@ cmake --build build --config Release --target aino_primitives_demo
 macOS Finder 图标需要 `.app` 和 `.icns`；Linux 桌面图标需要 `.desktop` 入口，
 仅设置窗口图标不会改变文件管理器显示的图标。非 Windows 示例仍需旁置 PNG。详见 [图元文档](docs/wiki/09-primitives.md)。
 
-原生后端：Windows（Win32 / DirectWrite，GDI 回退）、Linux（X11 / Wayland）和 macOS（Cocoa）。
+原生后端：Windows（Win32 / DirectWrite，GDI 回退）、Linux（X11 / Wayland）、macOS（Cocoa）和 Android（NativeActivity，实验性）。
 Linux 默认使用 X11；`-DAINO_WAYLAND=ON` 构建纯 Wayland，直接以共享内存呈现 CPU 像素，
 不依赖 XWayland 或 GPU。[Wayland 接入](docs/wiki/15-wayland.md)说明运行库、输入法和桌面标识。
 不同桌面的系统互通、输入法与混合 DPI 多屏仍需分别验收，详见
 [平台能力矩阵](docs/wiki/14-platform-status.md)。
+
+### Android（实验性）
+
+| <img src="screenshots/mobile_gallery_android.png" alt="aino Android 真机截图" width="240"> | <img src="screenshots/mobile_gallery_android_list.png" alt="aino Android 列表页" width="240"> |
+|---|---|
+| 组件页（OPPO 真机，Android 16） | 触摸滚动列表 |
+
+Android 10（API 29）及以上使用 NativeActivity 和 CPU 光栅化，支持单指滚动、拖动及中文输入。
+复制 `aino.hpp` 和同级的 `android/` 目录即可构建移动画廊，无需桌面示例、Gradle 或额外的应用胶水代码。
+
+```sh
+python android/build_apk.py --doctor
+python android/build_apk.py
+```
+
+构建需要 Python 3.10+、JDK 17+、Android SDK Platform 35、Build-Tools、NDK 26+、CMake 和 Ninja。
+首次构建自动下载并校验 FreeType 源码，静态链接到应用。默认输出 ARM64 调试签名包
+`android/build/aino-gallery.apk`。连接设备后可加 `--launch` 安装并启动。
+
+创建独立项目后，在 `main.cpp` 中编写应用，在 `android/project.json` 中配置包名、版本和源码。
+
+```sh
+python android/create_project.py ../MyApp --package com.example.myapp --name "我的应用"
+cd ../MyApp
+python android/build_apk.py
+```
+
+<img src="screenshots/android_starter_desktop.png" alt="独立 Android 项目初始界面的桌面预览" width="240">
+
+仓库中可通过 `cmake --build build --target aino_mobile_gallery` 在桌面预览移动画廊。
+Android 暂未支持系统剪贴板、图像解码、彩色 emoji 和惯性滚动。详见 [Android 接入](docs/wiki/16-android.md)。
 
 ## Project Layout
 
@@ -166,6 +197,8 @@ examples/sidebar_demo.cpp    侧栏导航与设置
 examples/pomodoro.cpp        番茄钟
 examples/primitives_demo.cpp 基础图元
 examples/function_viewer.cpp 函数可视化
+android/                     Android 打包工程（NativeActivity，无 Gradle；
+                             FreeType 构建时下载，不入仓库）
 docs/wiki/                   正式教程与 API
 docs/reviews/                工程审查与历史记录
 docs/design/                 设计研究

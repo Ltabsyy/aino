@@ -1,12 +1,12 @@
 /**
  * @file aino.hpp
- * @brief 单头文件 C++17 桌面 UI：逻辑坐标、UTF-8 文本、CPU 光栅化与事件驱动窗口。
+ * @brief 单头文件 C++17 跨平台 UI：逻辑坐标、UTF-8 文本、CPU 光栅化与事件驱动窗口。
  * @note 恰好一个编译单元在包含前定义 AINO_IMPLEMENTATION，其余编译单元直接包含。
  * Linux 默认 X11；定义 AINO_WAYLAND 选择原生 Wayland，所有编译单元须采用一致后端配置。
  * @note AINO_HPP / AINO_IMPLEMENTED 是内部包含保护；平台探测宏由头文件生成，不应由应用伪造。
  */
 // =============================================================================
-//  aino.hpp — 单头文件 C++17 桌面 UI 库
+//  aino.hpp — 单头文件 C++17 跨平台 UI 库
 //
 //  立即模式 API：应用持有状态，Stack 负责顺序布局，Theme 提供语义颜色。
 //  几何图形在 CPU 缓冲内光栅化；文字使用 DirectWrite/GDI、FreeType/X11 或 CoreText。
@@ -22,6 +22,7 @@
 //      Wayland: g++ -std=c++17 -DAINO_WAYLAND main.cpp -ldl -pthread
 //      Clang: clang++ -std=c++17 main.cpp -framework Cocoa -framework CoreText -framework CoreGraphics -framework ImageIO
 //
+//  Android: 保留同级 android/ 目录，运行 python android/build_apk.py。
 //  源码为 UTF-8，MSVC 使用 /utf-8。
 //  静态运行时与平台依赖说明见 docs/wiki/01-quickstart.md。
 //
@@ -62,6 +63,7 @@
 #include <cmath>
 #include <algorithm>
 #include <utility>
+#include <iterator>
 #include <string>
 #include <vector>
 #include <functional>
@@ -81,6 +83,13 @@
  * @note 由编译平台与 AINO_WAYLAND 配置自动生成。
  */
 #  define AINO_PLATFORM_MACOS 1
+#elif defined(__ANDROID__)
+/** @brief 使用 NativeActivity 的 Android 后端标记，由 __ANDROID__ 自动生成。 */
+// Android 必须在 __linux__ 之前判定：NDK 的 clang 同样定义 __linux__，
+// 不拦住就会误进 X11 分支、链接期找不到 libX11。
+// Android 不定义 AINO_PLATFORM_UNIX：那一条线绑定了 X11/Wayland、fontconfig、
+// posix_spawn 图标子进程和 gdk-pixbuf 图像解码，全部与 Android 无关。
+#  define AINO_PLATFORM_ANDROID 1
 #elif defined(__linux__) || defined(__unix__)
 #  if defined(AINO_WAYLAND)
 /**
@@ -1436,6 +1445,19 @@ struct Input {
      * @brief 本帧 UTF-8 文本提交；与键码分开，可能包含 Tab。
      */
     std::string text_input;     // 本帧输入的 UTF-8 文本（多行编辑可能包含 Tab）
+    /** @brief 当前指针允许悬停反馈。触摸抬起后不保留悬停。 */
+    bool pointer_hover = true;
+    /** @brief 当前触摸手势已转为滚动，坐标仅用于滚动路由。 */
+    bool touch_scrolling = false;
+    // IME 范围编辑不能压成按键布尔值。提交与删除保留到达顺序，长度由输入法指定。
+    struct TextEdit {
+        enum Kind { Commit, DeleteSurrounding } kind = Commit;
+        std::string text;
+        int before = 0;
+        int after = 0;
+        bool code_points = false;
+    };
+    std::vector<TextEdit> text_edits;
     /**
      * @brief 查询当前 Shift 修饰键是否按住。
      * @return 当前 key_down 中对应修饰键的状态。
@@ -1989,7 +2011,7 @@ public:
     /**
      * @brief 读取当前调用层可见的输入快照。
      * @return 只供当前交互作用域借用的引用。
-     * @note 浮层、裁剪或测量可能屏蔽指针事件；鼠标坐标和键盘保留。自绘悬停使用 hovered()/pointer_available()，不要将此引用带入 deferred。
+     * @note 浮层、裁剪或测量可能屏蔽指针事件；鼠标坐标和键盘保留。自绘悬停使用 hovered()，滚动路由使用 pointer_available()，不要将此引用带入 deferred。
      */
     const Input& input() const;
     /**
@@ -2000,7 +2022,7 @@ public:
     const Input& raw_input() const;
     /**
      * @brief 判断当前层能否使用指针输入。
-     * @return 未被裁剪、浮层或测量屏蔽时为 true。
+     * @return 有指针悬停或触摸滚动，且未被裁剪、浮层或测量屏蔽时为 true；滚动可用不代表控件悬停。
      */
     bool pointer_available() const;
     /**
@@ -3474,6 +3496,35 @@ struct WindowConfig {
      * 仅影响 run() 的按需调度，不会启动持续重绘，也不限制手动 render()。
      */
     float anim_fps = 0.0f;
+
+    // ---- Android（NativeActivity）----
+    /**
+     * @brief Android 系统窗口的借用指针，默认 nullptr；其他平台忽略。
+     * @note 在 AINO_ANDROID_MAIN 的应用回调中设置为 app->window；不取得 ANativeWindow 所有权，系统收回后由后端停止绘制。
+     */
+    void* native_surface = nullptr;
+
+    // Android 软键盘桥的 Java 类全名（例："com.example.myapp.AinoImeView"）。
+    // 留空 = 不启用软键盘：应用照常运行（硬件键盘仍可打字）。
+    // 该类需提供四个 native 方法（imeCommitText/imeKey/imeInsets/imeDeleteSurrounding）与静态
+    // 方法（attach/showIme/hideIme/detach）；本仓库 android/app/java 下有一份模板，
+    // 复制进你自己的包、改包名即可 —— aino 通过 RegisterNatives 动态绑定，
+    // 不依赖 JNI 的包名符号约定。
+    /**
+     * @brief 可选软键盘桥的 Java 类全名，默认空串禁用软键盘；其他平台忽略。
+     * @note 使用点分包名，例如 com.example.AinoImeView；模板见 android/app/java，回调通过 RegisterNatives 绑定，detach 负责释放编辑视图。
+     */
+    std::string ime_java_class;
+
+    // 渲染密度上限（0 = 跟满窗口物理分辨率，默认）。Android 的缓冲按
+    // window*render_scale 设置并由 SurfaceFlinger 放大，窗口尺寸变化时按新
+    // 尺寸重分配 —— 转屏/分屏自动跟随。小于 1 可用像素数换帧预算（省电），
+    // 逻辑布局不受影响。桌面端忽略此字段。
+    /**
+     * @brief Android 渲染分辨率倍率，默认 0 使用完整物理分辨率；其他平台忽略。
+     * @note 正数钳制到 0.25..1，非正数使用 1；应为有限值。缩小缓冲由系统放大，逻辑布局尺寸保持一致。
+     */
+    float render_scale = 0.0f;
 };
 
 /**
@@ -3723,6 +3774,25 @@ int system_icon_worker_entry(int argc, char** argv);
 #  include <X11/keysym.h>
 #  include <X11/Xatom.h>
 #  include <X11/XKBlib.h>
+#elif defined(AINO_PLATFORM_ANDROID)
+#  include <unistd.h>
+#  include <time.h>
+#  include <sys/system_properties.h>
+#  include <android/log.h>
+#  include <android/looper.h>
+#  include <android/input.h>
+#  include <android/configuration.h>
+#  include <android/choreographer.h>
+#  include <dlfcn.h>
+#  include <android/font.h>            // AFont_getFontFilePath（API 29+）
+#  include <android/font_matcher.h>    // AFontMatcher：按文字 run 选字体（API 29+）
+#  include <android/native_activity.h> // 会带上 native_window / rect / window 等头
+#  include <android/input.h>
+#  include <android/looper.h>
+#  include <ft2build.h>                // FreeType：不在仓库里，Android 构建由
+                                       // CMake 下载官方源码包静态链接（见
+                                       // android/CMakeLists.txt）
+#  include FT_FREETYPE_H
 #endif
 #if defined(AINO_PLATFORM_UNIX)
 #  include <unistd.h>
@@ -3948,6 +4018,52 @@ inline std::string utf8_from_codepoints(const std::vector<uint32_t>& cps, size_t
         out.append(buf, size_t(n));
     }
     return out;
+}
+
+// Android InputConnection 删除的是选区两侧，不是选区本身。UTF-16 长度若落在
+// surrogate pair 内，向外扩为一个完整码点，避免产生非法 UTF-8。每条事件立即
+// 更新光标/选区，因此同帧 commit/delete/commit 不会被布尔按键合并或重排。
+inline bool apply_ime_edits(std::string& text, int& caret, int& anchor,
+                            const std::vector<Input::TextEdit>& edits, bool multiline) {
+    if (edits.empty()) return false;
+    const std::string original = text;
+    for (const auto& edit : edits) {
+        auto cps = utf8_codepoints(text);
+        const int size = int(cps.size());
+        caret = std::max(0, std::min(caret, size));
+        if (anchor >= 0) anchor = std::min(anchor, size);
+        const int lo = anchor < 0 ? caret : std::min(caret, anchor);
+        const int hi = anchor < 0 ? caret : std::max(caret, anchor);
+        if (edit.kind == Input::TextEdit::Commit) {
+            std::string filtered;
+            for (unsigned char c : edit.text)
+                if ((c >= 32 && c != 127) || (multiline && c == '\n')) filtered.push_back(char(c));
+            if (filtered.empty()) continue;
+            const auto insert = utf8_codepoints(filtered);
+            cps.erase(cps.begin() + lo, cps.begin() + hi);
+            cps.insert(cps.begin() + lo, insert.begin(), insert.end());
+            caret = lo + int(insert.size());
+            anchor = -1;
+        } else {
+            if (edit.before < 0 || edit.after < 0) continue;
+            int begin = lo, end = hi;
+            int64_t before = edit.before, after = edit.after;
+            while (begin > 0 && before > 0) {
+                --begin;
+                before -= edit.code_points || cps[size_t(begin)] <= 0xFFFF ? 1 : 2;
+            }
+            while (end < size && after > 0) {
+                after -= edit.code_points || cps[size_t(end)] <= 0xFFFF ? 1 : 2;
+                ++end;
+            }
+            cps.erase(cps.begin() + hi, cps.begin() + end);
+            cps.erase(cps.begin() + begin, cps.begin() + lo);
+            caret -= lo - begin;
+            if (anchor >= 0) anchor -= lo - begin;
+        }
+        text = utf8_from_codepoints(cps);
+    }
+    return text != original;
 }
 // 码点计数：单遍扫描，**不分配**。老实现是 utf8_codepoints(s).size()，每调一次
 // 就要为整串分配一个 uint32 数组 —— 输入框/多行文本框每帧都调它，20 万字的文档
@@ -4372,6 +4488,10 @@ inline std::vector<std::string> font_search_directories() {
     for (const char* path : {"/Library/Fonts", "/System/Library/Fonts", "/System/Library/Fonts/Supplemental",
                              "/Network/Library/Fonts"})
         add(path);
+#elif defined(AINO_PLATFORM_ANDROID)
+    for (const char* path : {"/system/fonts", "/product/fonts", "/system_ext/fonts",
+                             "/vendor/fonts", "/odm/fonts", "/data/fonts/files"})
+        add(path);
 #else
     const char* user_data = std::getenv("XDG_DATA_HOME");
     if (user_data && *user_data)
@@ -4481,9 +4601,10 @@ inline std::string resolve_font_path(const std::string& requested) {
 
 // =============================================================================
 //  8.2  像素画布 + CPU 光栅化
-//     内存布局：4 字节/像素。Windows / Linux 是 BGRA，macOS 是 RGBA。
+//     内存布局：4 字节/像素。Windows / Linux 是 BGRA，macOS 和 Android 是 RGBA
+//     （ANativeWindow 锁出来的 RGBA_8888 缓冲与 CoreText 位图同序）。
 // =============================================================================
-#ifdef AINO_PLATFORM_MACOS
+#if defined(AINO_PLATFORM_MACOS) || defined(AINO_PLATFORM_ANDROID)
 static const int CH_R = 0, CH_G = 1, CH_B = 2, CH_A = 3;
 #else
 static const int CH_B = 0, CH_G = 1, CH_R = 2, CH_A = 3;
@@ -5313,13 +5434,16 @@ inline void raster_poly(Canvas& cv, const std::vector<Vec2>& pts, const Color& c
         ymin = std::min(ymin, pts[i].y);
         ymax = std::max(ymax, pts[i].y);
     }
-    const int y0 = std::max(0, int(std::floor(ymin)));
-    const int y1 = std::min(cv.h, int(std::ceil(ymax)) + 1);
+    const int y0 = std::max(cv.clipped ? std::max(0, cv.clip_y0) : 0, int(std::floor(ymin)));
+    const int y1 = std::min(cv.clipped ? std::min(cv.h, cv.clip_y1) : cv.h, int(std::ceil(ymax)) + 1);
     if (y1 <= y0) return;
 
-    std::vector<float> xs;            // 本子采样行的交点
-    std::vector<Vec2>  spans;         // 配对后的实心段 (x=xl, y=xr)
-    std::vector<float> cov;           // 本扫描线的水平覆盖累加
+    // Polygon rasterization runs in the UI thread and often repeats for the
+    // same visible controls while scrolling. Keep scratch capacity between
+    // calls to avoid allocating vectors on every frame.
+    thread_local std::vector<float> xs;            // 本子采样行的交点
+    thread_local std::vector<Vec2>  spans;         // 配对后的实心段 (x=xl, y=xr)
+    thread_local std::vector<float> cov;           // 本扫描线的水平覆盖累加
     for (int py = y0; py < y1; ++py) {
         spans.clear();
         float mn = 1e9f, mx = -1e9f;
@@ -5345,8 +5469,8 @@ inline void raster_poly(Canvas& cv, const std::vector<Vec2>& pts, const Color& c
             }
         }
         if (mx <= mn) continue;
-        const int px0 = std::max(0, int(std::floor(mn)));
-        const int px1 = std::min(cv.w, int(std::ceil(mx)));
+        const int px0 = std::max(cv.clipped ? std::max(0, cv.clip_x0) : 0, int(std::floor(mn)));
+        const int px1 = std::min(cv.clipped ? std::min(cv.w, cv.clip_x1) : cv.w, int(std::ceil(mx)));
         if (px1 <= px0) continue;
 
         // 恒覆盖带：所有实心段都完整盖住 [x, x+1] 的那一段。
@@ -5419,12 +5543,26 @@ inline std::vector<Vec2> star_points(float cx, float cy, int spikes, float r_out
 inline void raster_circle(Canvas& cv, float cx, float cy, float radius, const Color& c) {
     int y0 = std::max(0, int(std::floor(cy - radius - 1)));
     int y1 = std::min(cv.h, int(std::ceil(cy + radius + 1)));
+    if (cv.clipped) { y0 = std::max(y0, cv.clip_y0); y1 = std::min(y1, cv.clip_y1); }
     for (int y = y0; y < y1; ++y) {
         float dy = (float(y) + 0.5f) - cy;
         float half = std::sqrt(std::max(0.0f, radius * radius - dy * dy));
         int x0 = std::max(0, int(std::floor(cx - half - 1)));
         int x1 = std::min(cv.w, int(std::ceil(cx + half + 1)));
+        if (cv.clipped) { x0 = std::max(x0, cv.clip_x0); x1 = std::min(x1, cv.clip_x1); }
+        if (x1 <= x0) continue;
+        int solid0 = x0, solid1 = x0;
+        if (c.a == 255 && radius > 0.5f && std::fabs(dy) <= radius - 0.5f) {
+            // Exact full-coverage interior; preserve the original distance
+            // calculation for every edge pixel and translucent circle.
+            const float inner = radius - 0.5f;
+            const float span = std::sqrt(std::max(0.0f, inner * inner - dy * dy));
+            solid0 = std::max(x0, int(std::ceil(cx - span - 0.5f)));
+            solid1 = std::min(x1, int(std::floor(cx + span - 0.5f)) + 1);
+            if (solid1 > solid0) cv.fill_row_fast(y, solid0, solid1, c);
+        }
         for (int x = x0; x < x1; ++x) {
+            if (solid1 > solid0 && x >= solid0 && x < solid1) { x = solid1 - 1; continue; }
             float dx = (float(x) + 0.5f) - cx;
             float d = std::sqrt(dx * dx + dy * dy);
             float cov = clampf(radius + 0.5f - d, 0.0f, 1.0f);
@@ -7389,8 +7527,21 @@ void wayland_destroy(Window* self);
 #elif defined(AINO_PLATFORM_MACOS)
 void cocoa_create(Window* self, const WindowConfig& cfg);
 void cocoa_destroy(Window* self);
+#elif defined(AINO_PLATFORM_ANDROID)
+void android_create(Window* self, const WindowConfig& cfg);
+void android_destroy(Window* self);
 #endif
 } // namespace detail
+
+// 诊断日志：部分 OEM 的 logcat 会过滤 INFO，诊断信息走 WARN。
+#if defined(AINO_PLATFORM_ANDROID)
+inline void android_diag(const char* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    __android_log_vprint(ANDROID_LOG_WARN, "aino-diag", fmt, args);
+    va_end(args);
+}
+#endif
 
 // =============================================================================
 //  8.4  主题与图标
@@ -7678,6 +7829,8 @@ struct Ui::Impl {
     Cursor cursor = Cursor::Arrow;
     // AINO_PROF=1 时按图元分项累计耗时，定位"这一帧花在哪"。
     bool     prof_on = false;
+    uint64_t pf_image_us = 0, pf_shadow_us = 0, pf_blur_us = 0;
+    uint32_t pf_image_n = 0, pf_shadow_n = 0, pf_blur_n = 0;
     uint64_t pf_fill_us = 0, pf_stroke_us = 0, pf_text_us = 0, pf_circle_us = 0;
     uint32_t pf_fill_n = 0, pf_stroke_n = 0, pf_text_n = 0, pf_circle_n = 0;
     // 面积/字符数：用来分"面积大"还是"每像素慢" —— 只有耗时没有面积，
@@ -7816,7 +7969,7 @@ struct Ui::Impl {
         const Rect reg = clip_logic_on ? r.intersect(clip_logic_cur) : r;
         if (reg.empty()) return;
         if (hit_rects_next.size() < 4096) hit_rects_next.push_back(reg);
-        if (active == 0 && reg.contains(input.mouse.x, input.mouse.y)) {
+        if (input.pointer_hover && !input.touch_scrolling && active == 0 && reg.contains(input.mouse.x, input.mouse.y)) {
             next_hot_rect = reg;
             next_region_hit = true;
             next_hot_scope_id = state_scope_id;
@@ -8267,6 +8420,7 @@ struct Ui::Impl {
         gate_on = gate_next = false;
         gate_allow_n = gate_next_allow_n = 0;
         input.text_input.clear();
+        input.text_edits.clear();
         input.wheel = 0;
         for (int i = 0; i < KEY_COUNT; ++i) input.key_pressed[i] = false;
     }
@@ -8463,6 +8617,7 @@ void Ui::end_frame() {
     in.double_click = false;
     in.click_count = 0;
     in.text_input.clear();
+    in.text_edits.clear();
     for (int i = 0; i < KEY_COUNT; ++i) { in.key_pressed[i] = false; in.key_repeat[i] = 0; }
     in.mouse_delta = Vec2(0, 0);
     in.mouse_prev = in.mouse;
@@ -8492,7 +8647,8 @@ const Input& Ui::input() const {
 }
 const Input& Ui::raw_input() const { return impl->input; }
 bool Ui::pointer_available() const {
-    return !impl->measure_on && !impl->gate_blocked_pointer() &&
+    return (impl->input.pointer_hover || impl->input.touch_scrolling) &&
+           !impl->measure_on && !impl->gate_blocked_pointer() &&
            !impl->clip_excludes(impl->input.mouse.x, impl->input.mouse.y);
 }
 const Theme& Ui::theme() const { return impl->theme; }
@@ -8582,7 +8738,8 @@ bool Ui::measuring() const { return impl->measure_on; }
 bool Ui::hovered(const Rect& box) {
     if (impl->measure_on) return false;
     impl->hover_region(box);
-    return box.contains(impl->input.mouse.x, impl->input.mouse.y)
+    return impl->input.pointer_hover && !impl->input.touch_scrolling
+        && box.contains(impl->input.mouse.x, impl->input.mouse.y)
         && !impl->clip_excludes(impl->input.mouse.x, impl->input.mouse.y)
         && !impl->gate_blocked_pointer();
 }
@@ -8691,7 +8848,7 @@ inline Interact interact(Ui::Impl* im, uint64_t id, const Rect& r, bool enabled,
         if (im->active == id) im->active = 0;   // 遮罩上松开不算点击
         return res;
     }
-    bool inside = enabled && r.contains(in.mouse.x, in.mouse.y);
+    bool inside = enabled && in.pointer_hover && !in.touch_scrolling && r.contains(in.mouse.x, in.mouse.y);
     // 裁剪区之外的东西**看得见才有资格被点**。滚动列表会把超出视口的行裁掉，
     // 那些行的矩形仍然落在坐标上（gallery 的页脚下方压着十几行），不判裁剪的话
     // 它们照样抢 hover / 点击。
@@ -8824,6 +8981,7 @@ void Ui::fill_rect(const Rect& r, const Color& c, float radius) {
 }
 
 void Ui::draw_image(const Image& image, const Rect& box) {
+    detail::ProfTick _pt(&impl->pf_image_us, &impl->pf_image_n, impl->prof_on);
     if (!image.valid() || box.empty()) return;
     if (impl->measure_on) { impl->measure_add(box); return; }
     if (!impl->canvas) return;
@@ -9292,6 +9450,7 @@ void Ui::inner_shadow(const Rect& r, const Color& c, float radius, float blur, f
 
 void Ui::fill_rect_grad(const Rect& r, const Color& top, const Color& bottom,
                                float radius, float smooth) {
+    detail::ProfTick _pt(&impl->pf_fill_us, &impl->pf_fill_n, impl->prof_on);
     if (impl->measure_on) { if (!r.empty()) impl->measure_add(r); return; }
     if (!impl->canvas || r.empty()) return;
     if (top.a == 0 && bottom.a == 0) return;
@@ -9375,6 +9534,7 @@ void Ui::draw_line(float x0, float y0, float x1, float y1, const Color& c, float
 }
 
 void Ui::drop_shadow(const Rect& r, float radius, float blur, const Color& c, float dy) {
+    detail::ProfTick _pt(&impl->pf_shadow_us, &impl->pf_shadow_n, impl->prof_on);
     if (impl->measure_on) {
         if (c.a != 0) impl->measure_add(Rect(r.x - blur, r.y - blur + dy,
                                              r.w + blur * 2.0f, r.h + blur * 2.0f));
@@ -9395,6 +9555,7 @@ void Ui::drop_shadow(const Rect& r, float radius, float blur, const Color& c, fl
 //  背景模糊 / 玻璃面板
 // -----------------------------------------------------------------------------
 void Ui::backdrop_blur(const Rect& r, float radius, float blur) {
+    detail::ProfTick _pt(&impl->pf_blur_us, &impl->pf_blur_n, impl->prof_on);
     if (impl->measure_on) { if (!r.empty()) impl->measure_add(r); return; }
     if (!impl->canvas || r.empty() || blur < 0.8f) return;
     // 旋转时不做：模糊要按"屏幕空间的一块矩形"采样，跟着转就不是那块像素了。
@@ -9479,7 +9640,8 @@ Rect GlassPanel::draw(Ui& ui, const Rect& bounds, float radius, const Style& st)
     }
     constrain();
     panel = bounds.offset(offset_x_, offset_y_);
-    if (hovered || dragging_) ui.set_cursor(Cursor::Hand);
+    const Rect effective_drag_area(panel.x, panel.y, panel.w, std::min(panel.h, drag_height_));
+    if (dragging_ || (enabled && ui.hovered(effective_drag_area))) ui.set_cursor(Cursor::Hand);
     ui.glass(panel, radius, st);
     if (focused) detail::paint_focus_ring(ui, panel, radius, ui.theme().focus_ring, false);
     return panel;
@@ -10594,6 +10756,14 @@ inline void word_span(const std::vector<uint32_t>& cps, int at, int* a, int* b) 
 
 enum : uint64_t { EDIT_TYPE = 1, EDIT_DELETE = 2, EDIT_OTHER = 3 };
 
+inline uint64_t ime_edit_history_kind(const std::vector<Input::TextEdit>& edits) {
+    if (edits.empty()) return EDIT_OTHER;
+    const auto kind = edits.front().kind;
+    for (const auto& edit : edits)
+        if (edit.kind != kind) return EDIT_OTHER;
+    return kind == Input::TextEdit::Commit ? EDIT_TYPE : EDIT_DELETE;
+}
+
 // All mutation positions refer to the current model, including when several
 // commands arrive in one frame. Byte splices avoid rebuilding the whole codepoint array.
 struct EditSelection {
@@ -11392,12 +11562,19 @@ bool Ui::input(std::string* value, const Rect& box, const Style& st) {
             }
         }
 
-        const bool edit_event = !kin.text_input.empty() || kin.key_hit(KEY_BACKSPACE) || kin.key_hit(KEY_DELETE)
+        const bool edit_event = !kin.text_input.empty() || !kin.text_edits.empty() || kin.key_hit(KEY_BACKSPACE) || kin.key_hit(KEY_DELETE)
             || kin.key_hit(KEY_ENTER) || kin.key_hit(KEY_TAB) || kin.ctrl_of('X') || kin.ctrl_of('V')
             || (impl->paste && impl->paste->id == id && impl->paste->ready);
         const std::string before_text = edit_event && !undone ? *value : std::string();
         const int caret0 = impl->caret, anchor0 = impl->sel_anchor;
         uint64_t edit_kind = detail::EDIT_OTHER;
+        if (!undone && !kin.ctrl() && impl->text_veto <= 0.0f &&
+            detail::apply_ime_edits(*value, impl->caret, impl->sel_anchor, kin.text_edits, false)) {
+            edit_kind = detail::ime_edit_history_kind(kin.text_edits);
+            changed = true;
+            impl->caret_blink = 0.0f;
+            n_cp = utf8_count(*value);
+        }
 
         int sel_from = 0, sel_to = 0;
         bool has_sel = false;
@@ -12578,8 +12755,10 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
     float max_off  = std::max(0.0f, need_h - view_h);
     int   n_cp     = cp_base.back() + cps_n.back();
 
-    if (max_off > 0.0f && in.hovered && std::fabs(impl->input.wheel) > 0.001f) {
-        // 偏移在本帧绘制前已生效，没有惯性动画，不需要再排一帧。
+    // 触摸滑动时取消悬停，但仍按指针位置路由滚动；偏移在本帧绘制前生效。
+    if (max_off > 0.0f && enabled && pointer_available()
+        && box.contains(impl->input.mouse.x, impl->input.mouse.y)
+        && std::fabs(impl->input.wheel) > 0.001f) {
         tscroll = detail::clampf(tscroll - impl->input.wheel * 40.0f, 0.0f, max_off);
     }
 
@@ -12636,12 +12815,19 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
             }
         }
 
-        const bool edit_event = !kin.text_input.empty() || kin.key_hit(KEY_BACKSPACE) || kin.key_hit(KEY_DELETE)
+        const bool edit_event = !kin.text_input.empty() || !kin.text_edits.empty() || kin.key_hit(KEY_BACKSPACE) || kin.key_hit(KEY_DELETE)
             || kin.key_hit(KEY_ENTER) || kin.key_hit(KEY_TAB) || kin.ctrl_of('X') || kin.ctrl_of('V')
             || (impl->paste && impl->paste->id == id && impl->paste->ready);
         const std::string before_text = edit_event && !undone ? *value : std::string();
         const int caret0 = impl->caret, anchor0 = impl->sel_anchor;
         uint64_t edit_kind = detail::EDIT_OTHER;
+        if (!undone && !kin.ctrl() && impl->text_veto <= 0.0f &&
+            detail::apply_ime_edits(*value, impl->caret, impl->sel_anchor, kin.text_edits, true)) {
+            edit_kind = detail::ime_edit_history_kind(kin.text_edits);
+            changed = true;
+            impl->caret_blink = 0.0f;
+            n_cp = utf8_count(*value);
+        }
 
         int sel_from = 0, sel_to = 0;
         bool has_sel = false;
@@ -13433,7 +13619,7 @@ void Ui::tooltip(const Rect& anchor, const std::string& text, const Style& st) {
     const uint64_t tid = impl->widget_id("tip", anchor, uint64_t(text.size() * 131u + 7u));
     float& since = impl->flags[tid * 7u + 5u];
     const Input& kin = impl->input;
-    if (!anchor.contains(kin.mouse.x, kin.mouse.y) || impl->clip_excludes(kin.mouse.x, kin.mouse.y)
+    if (!kin.pointer_hover || kin.touch_scrolling || !anchor.contains(kin.mouse.x, kin.mouse.y) || impl->clip_excludes(kin.mouse.x, kin.mouse.y)
         || impl->gate_blocked_pointer()) {
         since = 0.0f;                 // 离开即重新计时，回来要再等一次
         return;
@@ -14790,7 +14976,7 @@ void Ui::hover_card(const Rect& anchor, Vec2 content,
     if (!draw || st.disabled || content.x <= 0.0f || content.y <= 0.0f) return;
     const Input& kin = impl->input;
     impl->hover_region(anchor);       // 同上：锚点不是 interact 控件
-    if (!anchor.contains(kin.mouse.x, kin.mouse.y)) return;
+    if (!kin.pointer_hover || kin.touch_scrolling || !anchor.contains(kin.mouse.x, kin.mouse.y)) return;
     if (impl->gate_blocked_pointer() || impl->clip_excludes(kin.mouse.x, kin.mouse.y)) return;
 
     // 和 popover 同一套面板：r12、只有投影（悬停卡片是"轻气泡"，不是卡片）
@@ -15486,7 +15672,7 @@ inline bool scrollbar_interact(Ui::Impl* ui, uint64_t id, const Rect& box, float
         if (ui->active == sid && ui->active_scope_id == ui->state_scope_id) ui->active = 0;
         return false;
     }
-    const bool on_track = g.track.contains(kin.mouse.x, kin.mouse.y)
+    const bool on_track = kin.pointer_hover && !kin.touch_scrolling && g.track.contains(kin.mouse.x, kin.mouse.y)
         && !ui->clip_excludes(kin.mouse.x, kin.mouse.y);
     ui->hover_region(g.track);        // 悬停要变亮，时钟靠帧推进
 
@@ -16050,6 +16236,8 @@ Window::Window(const WindowConfig& cfg) : impl(new Impl()) {
     detail::wayland_create(this, impl->cfg);
 #elif defined(AINO_PLATFORM_MACOS)
     detail::cocoa_create(this, impl->cfg);
+#elif defined(AINO_PLATFORM_ANDROID)
+    detail::android_create(this, impl->cfg);
 #endif
     committed = true;
 }
@@ -16067,6 +16255,8 @@ Window::~Window() {
     detail::wayland_destroy(this);
 #elif defined(AINO_PLATFORM_MACOS)
     detail::cocoa_destroy(this);
+#elif defined(AINO_PLATFORM_ANDROID)
+    detail::android_destroy(this);
 #endif
     delete impl;
     impl = nullptr;
@@ -22619,6 +22809,1816 @@ inline void service_clipboard(Window::Impl* o) {
 }
 } // namespace detail
 
+// =============================================================================
+//  8.22  Android 后端（NativeActivity）
+//
+//  与四个桌面后端的差别只有三件事的"归属"变了：
+//    1) 窗口是 Activity 给的：AINO_APP_CMD_INIT_WINDOW 时才出现，TERM_WINDOW 时收回。
+//       胶水入口 aino::android_run 等窗口就绪后用 cfg.native_surface 构造 Window；
+//       surface 收回期间 Canvas.px 置空，render() 的守卫直接跳过，窗口对象与
+//       Ui 状态原地保留，等重新挂载后继续用（转屏不打断输入框内容）。
+//    2) 文字 = AFontMatcher 选字 + 静态 FreeType 光栅化。系统字体文件直接
+//       fopen（/system/fonts 对应用可读），按字符匹配出的字体路径换字体画，
+//       中文/emoji 的回退链由系统 matcher 负责，不再需要 fontconfig。
+//    3) 输入是触摸：单指映射成鼠标；拖动超过阈值后合成为滚轮（40 逻辑像素
+//       = 1 格），让现有 begin_scroll/end_scroll 的滚轮滚动直接可用。
+//
+//  本期边界：软键盘已支持（Java 桥 + insets 视口适配，见下）；无剪贴板、无图像解码、
+//  无颜色 emoji；BACK 键在键盘开启时先收键盘，否则交给系统退出 Activity。
+// =============================================================================
+#ifdef AINO_PLATFORM_ANDROID
+namespace detail {
+
+inline void android_trace(const char* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    __android_log_vprint(ANDROID_LOG_INFO, "aino", fmt, args);
+    va_end(args);
+}
+
+inline uint64_t android_now_ms() {
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return uint64_t(ts.tv_sec) * 1000u + uint64_t(ts.tv_nsec / 1000000);
+}
+
+// -----------------------------------------------------------------------------
+//  最小 NativeActivity 胶水
+//
+//  NDK 的 native_app_glue（sources/android/native_app_glue）要**编进应用**，
+//  与"只分发 aino.hpp"的约定冲突。这里自带一份最小实现：
+//
+//    - 主线程回调发布状态并唤醒应用线程；窗口和输入队列交接必须等待确认，
+//      确保回调返回后不会再访问系统已收回的资源；
+//    - 只保留 aino 用到的能力：窗口创建/销毁/尺寸变化、输入队列、配置变化、
+//      前后台、内容矩形；saved-state、内存回调等一律不实现。
+//
+//  字段名与 NDK 的 android_app 保持同名同义，便于对照与迁移。
+// -----------------------------------------------------------------------------
+/**
+ * @brief NativeActivity 所属应用线程的入口上下文；仅实现单元可见。
+ * @note 由每个 Activity 独立持有，应用不得删除；window、inputQueue 和回调只在应用线程使用，系统销毁回调等待应用线程完成资源交接。
+ */
+struct AndroidApp {
+    void* userData = nullptr;                 // 应用自己的状态（aino 用它挂窗口）
+    void (*onAppCmd)(AndroidApp* app, int32_t cmd) = nullptr;
+    int32_t (*onInputEvent)(AndroidApp* app, AInputEvent* event) = nullptr;
+    ANativeActivity* activity = nullptr;
+    AConfiguration* config = nullptr;
+    ALooper* looper = nullptr;                // 应用线程自己的 looper
+    AInputQueue* inputQueue = nullptr;
+    ANativeWindow* window = nullptr;
+    ARect contentRect{};
+    std::atomic<bool> destroyRequested{false};
+    bool destroy_dispatched = false;
+    bool redrawNeeded = false;
+    WakeSignal commands;
+
+    // ---- 主线程 → 应用线程的状态交接 ----
+    // NativeActivity 的回调都在主线程，而窗口创建发生在
+    // ANativeActivity_onCreate **返回之后** —— 在那里同步等窗口会死锁。
+    // 所以应用跑在自己的线程上（与 NDK glue 同思路，但只要最小的一部分）：
+    // 主线程回调只改状态并 signal，应用线程醒来后派发命令。
+    pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+    pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+    pthread_t thread = 0;
+    bool thread_started = false;
+    bool thread_exited = false;             // mutex 保护，解除主线程交接等待
+    bool jni_attached = false;              // 应用线程退出前负责 DetachCurrentThread
+    bool paused = true;
+    bool focused = false;
+    bool activity_paused = true;            // 已派发的暂停状态（去重）
+    bool activity_focused = false;          // 已派发的焦点状态（去重）
+    bool config_changed = false;
+    bool low_memory = false;
+    bool window_pending = false;              // 有新的窗口状态待处理
+    bool input_pending = false;              // 输入队列变了
+    bool rect_pending = false;
+    uint64_t window_sequence = 0, window_applied = 0;
+    uint64_t input_sequence = 0, input_applied = 0;
+    ANativeWindow* pending_window = nullptr;
+    AInputQueue* pending_input = nullptr;
+    ARect pending_rect{};
+
+    ~AndroidApp() {
+        pthread_cond_destroy(&cond);
+        pthread_mutex_destroy(&mutex);
+    }
+};
+
+// 应用生命周期命令（与 NDK 的 APP_CMD_* 取值一致，省掉一次头文件依赖）
+enum : int32_t {
+    AINO_APP_CMD_INPUT_CHANGED = 1,
+    AINO_APP_CMD_INIT_WINDOW = 2,
+    AINO_APP_CMD_TERM_WINDOW = 3,
+    AINO_APP_CMD_WINDOW_RESIZED = 4,
+    AINO_APP_CMD_CONTENT_RECT_CHANGED = 5,
+    AINO_APP_CMD_GAINED_FOCUS = 7,
+    AINO_APP_CMD_LOST_FOCUS = 8,
+    AINO_APP_CMD_CONFIG_CHANGED = 12,
+    AINO_APP_CMD_LOW_MEMORY = 14,
+    AINO_APP_CMD_START = 10,
+    AINO_APP_CMD_RESUME = 11,
+    AINO_APP_CMD_SAVE_STATE = 13,
+    AINO_APP_CMD_PAUSE = 15,
+    AINO_APP_CMD_STOP = 16,
+    AINO_APP_CMD_DESTROY = 17,
+};
+
+// Window 构造时借用当前应用线程的 Activity，不与主线程共享裸指针。
+inline AndroidApp*& android_app_ref() {
+    static thread_local AndroidApp* app = nullptr;
+    return app;
+}
+
+// -----------------------------------------------------------------------------
+//  软键盘桥（android/app/java/.../AinoImeView.java）
+//  IME 的提交文字/退格回车从 Java 的 InputConnection 线程经 JNI 投进队列，
+//  UI 线程在 poll() 里取走。没有 Java 桥时 Android 11+ 不允许弹软键盘
+//  （ImeTracker 在 PHASE_CLIENT_VIEW_SERVED 拒绝，2026-11-26 真机实测）。
+// -----------------------------------------------------------------------------
+inline std::mutex& android_ime_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+inline std::vector<Input::TextEdit>& android_ime_edits() {
+    static std::vector<Input::TextEdit> edits;
+    return edits;
+}
+inline std::vector<int32_t>& android_ime_keys() {
+    static std::vector<int32_t> keys;
+    return keys;
+}
+inline int& android_ime_inset() {
+    static int inset = 0;
+    return inset;
+}
+// IME JNI 线程的唤醒信号：线程安全，与窗口 wake_signal 语义分离
+//（这里只触发 poll 的快速路径判定，不当成内容重绘请求）
+inline WakeSignal& android_ime_wake_signal() {
+    static WakeSignal signal;
+    return signal;
+}
+// 软键盘桥的 Java 类名（由 WindowConfig::ime_java_class 填入）
+inline std::string& android_ime_class_name() {
+    static std::string name;
+    return name;
+}
+// IME 回调所属的 Window::Impl（android_create 挂上，android_destroy 摘掉）
+inline Window::Impl*& android_ime_owner() {
+    static Window::Impl* owner = nullptr;
+    return owner;
+}
+// Java detach/attach 由 UI 队列异步执行，native owner 的切换不能靠 Java
+// instance 检查同步。每个回调携带创建窗口时的代数，拒绝已在途的旧窗口回调。
+inline uint64_t& android_ime_generation() {
+    static uint64_t generation = 0;
+    return generation;
+}
+inline bool android_ime_accepts(jlong generation) {
+    // 调用者持有 android_ime_mutex。
+    return android_ime_owner() && uint64_t(generation) == android_ime_generation();
+}
+
+inline JNIEnv* android_jni_env(AndroidApp* app) {
+    if (!app || !app->activity || !app->activity->vm) return nullptr;
+    JNIEnv* env = nullptr;
+    if (app->activity->vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK)
+        return env;
+    if (app->activity->vm->AttachCurrentThread(&env, nullptr) == JNI_OK) {
+        app->jni_attached = true;
+        return env;
+    }
+    return nullptr;
+}
+
+inline void android_ime_commit_text(JNIEnv* env, jclass, jstring text, jlong generation) {
+    if (!text) return;
+    // JNI 的 GetStringUTFChars 返回 Modified UTF-8，补充平面字符会变成两个
+    // surrogate。先解 UTF-16，再编码标准 UTF-8，保持应用模型与字素编辑一致。
+    const jsize count = env->GetStringLength(text);
+    const jchar* units = env->GetStringChars(text, nullptr);
+    if (!units) return;
+    std::string utf8;
+    for (jsize i = 0; i < count; ++i) {
+        uint32_t cp = units[i];
+        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < count
+            && units[i + 1] >= 0xDC00 && units[i + 1] <= 0xDFFF) {
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (units[++i] - 0xDC00);
+        } else if (cp >= 0xD800 && cp <= 0xDFFF) {
+            cp = 0xFFFD;
+        }
+        char bytes[4];
+        const int length = utf8_encode(cp, bytes);
+        utf8.append(bytes, size_t(length));
+    }
+    env->ReleaseStringChars(text, units);
+    std::lock_guard<std::mutex> lock(android_ime_mutex());
+    if (!android_ime_accepts(generation)) return;
+    Input::TextEdit edit;
+    edit.text = std::move(utf8);
+    android_ime_edits().push_back(std::move(edit));
+    detail::android_ime_wake_signal().notify();
+}
+inline void android_ime_delete_surrounding(JNIEnv*, jclass, jint before, jint after, jboolean code_points, jlong generation) {
+    if (before < 0 || after < 0 || (!before && !after)) return;
+    std::lock_guard<std::mutex> lock(android_ime_mutex());
+    if (!android_ime_accepts(generation)) return;
+    Input::TextEdit edit;
+    edit.kind = Input::TextEdit::DeleteSurrounding;
+    edit.before = before;
+    edit.after = after;
+    edit.code_points = code_points == JNI_TRUE;
+    android_ime_edits().push_back(std::move(edit));
+    android_ime_wake_signal().notify();
+}
+inline void android_ime_key(JNIEnv*, jclass, jint keycode, jlong generation) {
+    std::lock_guard<std::mutex> lock(android_ime_mutex());
+    if (!android_ime_accepts(generation)) return;
+    android_ime_keys().push_back(keycode);
+    detail::android_ime_wake_signal().notify();
+}
+inline void android_ime_insets(JNIEnv*, jclass, jint bottom, jlong generation) {
+    // 只写互斥保护的目标值；唤醒走专用管道（looper 上注册的回调消费），
+    // 不碰任何窗口状态，与窗口销毁无数据竞争。
+    std::lock_guard<std::mutex> lock(android_ime_mutex());
+    if (!android_ime_accepts(generation)) return;
+    android_ime_inset() = std::max(0, int(bottom));
+    detail::android_ime_wake_signal().notify();
+}
+
+// 软键盘桥的 Java 类（由 WindowConfig::ime_java_class 指定）。
+// 通过 RegisterNatives 动态绑定四个 native 方法 —— 不依赖 JNI 的
+// "Java_<包名>_<类名>_<方法>" 符号约定，因此应用可以把这份 Java 放进
+// 自己的任意包名。
+inline jclass android_ime_class(AndroidApp* app) {
+    JNIEnv* env = android_jni_env(app);
+    if (!env) return nullptr;
+    jclass activity_cls = env->GetObjectClass(app->activity->clazz);
+    if (!activity_cls) { env->ExceptionClear(); return nullptr; }
+    jmethodID get_loader = env->GetMethodID(activity_cls, "getClassLoader",
+                                            "()Ljava/lang/ClassLoader;");
+    env->DeleteLocalRef(activity_cls);
+    if (!get_loader) { env->ExceptionClear(); return nullptr; }
+    auto* loader = env->CallObjectMethod(app->activity->clazz, get_loader);
+    if (!loader) { env->ExceptionClear(); return nullptr; }
+    jclass loader_cls = env->GetObjectClass(loader);
+    jmethodID load_class = env->GetMethodID(loader_cls, "loadClass",
+                                            "(Ljava/lang/String;)Ljava/lang/Class;");
+    env->DeleteLocalRef(loader_cls);
+    if (!load_class) { env->ExceptionClear(); env->DeleteLocalRef(loader); return nullptr; }
+    jstring name = env->NewStringUTF(android_ime_class_name().c_str());
+    jclass cls = name ? static_cast<jclass>(env->CallObjectMethod(loader, load_class, name)) : nullptr;
+    if (name) env->DeleteLocalRef(name);
+    env->DeleteLocalRef(loader);
+    if (!cls) {
+        env->ExceptionClear();
+        android_diag("ime: 类 %s 不存在 —— 软键盘不可用（硬件键盘仍可打字）",
+                     android_ime_class_name().c_str());
+        return nullptr;
+    }
+    // 动态绑定四个 native 回调（类在任意包名下都能工作）
+    static const JNINativeMethod methods[] = {
+        { const_cast<char*>("imeCommitText"), const_cast<char*>("(Ljava/lang/String;J)V"),
+          reinterpret_cast<void*>(&android_ime_commit_text) },
+        { const_cast<char*>("imeKey"), const_cast<char*>("(IJ)V"),
+          reinterpret_cast<void*>(&android_ime_key) },
+        { const_cast<char*>("imeInsets"), const_cast<char*>("(IJ)V"),
+          reinterpret_cast<void*>(&android_ime_insets) },
+        { const_cast<char*>("imeDeleteSurrounding"), const_cast<char*>("(IIZJ)V"),
+          reinterpret_cast<void*>(&android_ime_delete_surrounding) },
+    };
+    if (env->RegisterNatives(cls, methods, sizeof(methods) / sizeof(methods[0])) != JNI_OK) {
+        env->ExceptionClear();
+        android_diag("ime: RegisterNatives 失败");
+    }
+    return cls;
+}
+
+// 静态方法调用（attach/showIme/hideIme/detach 均绑定 Activity 和本窗口代数）。
+inline void android_ime_call(AndroidApp* app, const char* method) {
+    if (!app || android_ime_class_name().empty()) return;
+    JNIEnv* env = android_jni_env(app);
+    if (!env) { android_diag("ime: no jni env"); return; }
+    jclass cls = android_ime_class(app);
+    if (!cls) return;
+    if (jmethodID mid = env->GetStaticMethodID(cls, method, "(Landroid/app/Activity;J)V")) {
+        jlong generation;
+        { std::lock_guard<std::mutex> lock(android_ime_mutex());
+          generation = static_cast<jlong>(android_ime_generation()); }
+        env->CallStaticVoidMethod(cls, mid, app->activity->clazz, generation);
+    } else {
+        android_diag("ime: 方法 %s 不存在", method);
+    }
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        android_diag("ime: %s 抛出异常", method);
+    }
+    env->DeleteLocalRef(cls);
+}
+
+} // namespace detail
+
+namespace detail { struct AndroidState; }   // 定义于下方 §8.22 内
+// JNI 入口：Java 侧 AinoImeView.imeCommitText / imeKey 回传。
+// 这些调用来自 IME 的 UI/binder 线程，只入队 + 唤醒，文本在 poll() 里并帧。
+
+
+namespace detail {
+
+struct AndroidState {
+    Window::Impl* owner = nullptr;
+    AndroidApp* app = nullptr;
+    ANativeWindow* surface = nullptr;   // TERM_WINDOW 到 INIT_WINDOW 之间为空
+    bool paused = false;                // AINO_APP_CMD_PAUSE 期间必须真停帧（后台耗电）
+    int pw = 0, ph = 0;                 // surface 物理像素
+    float device_scale = 1.0f;          // 密度 / 160（render_scale 之前的原始值）
+    float render_scale = 1.0f;
+    bool profile = false;
+    uint64_t profile_frame = 0;
+    AChoreographer* choreographer = nullptr;
+    using RefreshCallback = void (*)(int64_t, void*);
+    using UnregisterRefresh = void (*)(AChoreographer*, RefreshCallback, void*);
+    UnregisterRefresh unregister_refresh = nullptr;
+
+    // 输入缓存：字段与 X11State 同构，坐标为窗口物理像素，feed 时统一除 scale。
+    float mx = -1e6f, my = -1e6f;
+    bool  btn_down[3] = {false, false, false};
+    bool  btn_pressed[3] = {false, false, false};
+    bool  btn_released[3] = {false, false, false};
+    float wheel = 0.0f;
+    int   clicks = 0;
+    std::string text_in;
+    std::vector<Input::TextEdit> ime_edits;
+    bool  key_down[KEY_COUNT] = {};
+    bool  key_pressed[KEY_COUNT] = {};
+    unsigned char key_repeat[KEY_COUNT] = {};
+    bool  key_ctrl[KEY_COUNT]  = {};
+    bool  key_shift[KEY_COUNT] = {};
+    bool  key_alt[KEY_COUNT]   = {};
+
+    // 触摸手势：按下后先不定方向，位移超过阈值时按主导轴锁定 ——
+    // 竖向进滚动模式（撤销按压、合成滚轮），横向保持按压拖动（滑块/拖动条）。
+    // 0 = 未定，1 = 竖向（滚动），2 = 横向（拖动）。
+    int      gesture_axis = 0;
+    // 纵向手势独占本次触摸：取消尚未消费的按下，抬手也不能恢复点击资格。
+    bool     touch_scroll = false;
+    float    touch_start_x = 0.0f, touch_start_y = 0.0f, touch_last_y = 0.0f;
+    uint64_t click_time_ms = 0;
+    float    click_x = 0.0f, click_y = 0.0f;
+
+    // 软键盘：ime_pos 回调在本帧有输入框聚焦时置位；render() 帧末比对并经
+    // Java 桥 showIme / hideIme。ime_inset 是键盘可见高度（物理像素），
+    // 保持完整窗口布局；ime_pan 是聚焦输入框被遮住时整页呈现的上移量。
+    bool ime_shown = false;
+    bool ime_focus_gained = false;      // 本帧焦点刚进入输入框（上一帧无聚焦输入框）
+    bool ime_tap_rearm = false;         // 一次点击完成（抬起且未转滚动）→ 可重新唤出
+    bool ime_prev_owner = false;        // 上一帧是否有聚焦输入框（算 gained 用）
+    // 键盘高度：ime_inset 是**当前动画值**（逐帧收敛），ime_inset_target 是
+    // Java 侧 insets 推来的目标值。动画期间界面向目标平滑逼近 —— 键盘弹收
+    // 的视觉跟随由此实现；动画帧复用上一帧内容做平移，不做全量重绘。
+    int  ime_inset = 0;
+    float ime_inset_position = 0;
+    int  ime_inset_target = 0;
+    bool inset_pending = false;         // poll 时发现目标变了
+    bool ime_anim_pending = false;      // 键盘高度收敛未完成，还需排帧
+    bool content_render_next = false;   // 源头置位：下一帧需要全量重绘（vs 平移复用）
+    std::vector<uint8_t> frame_content; // 上一帧的未平移完整内容
+    int frame_width = 0;
+    void release_frame() {
+        frame_width = 0;
+        std::vector<uint8_t>().swap(frame_content);
+    }
+    int  ime_pan = 0;
+    float ime_caret_top = 0.0f, ime_caret_bottom = 0.0f;
+};
+
+// API 29 fallback, also used when the Activity resumes or its surface changes.
+// Query only on lifecycle events; idle windows never poll the display.
+inline double android_display_refresh(AndroidApp* app) {
+    JNIEnv* env = android_jni_env(app);
+    if (!env || env->PushLocalFrame(8) < 0) {
+        if (env && env->ExceptionCheck()) env->ExceptionClear();
+        return 60;
+    }
+    const double hz = [&]() -> double {
+        jobject activity = app->activity->clazz;
+        jclass activity_class = env->GetObjectClass(activity);
+        if (!activity_class) return 60;
+        jmethodID get_manager = env->GetMethodID(activity_class, "getWindowManager", "()Landroid/view/WindowManager;");
+        if (!get_manager) return 60;
+        jobject manager = env->CallObjectMethod(activity, get_manager);
+        if (env->ExceptionCheck() || !manager) return 60;
+        jclass manager_class = env->GetObjectClass(manager);
+        if (!manager_class) return 60;
+        jmethodID get_display = env->GetMethodID(manager_class, "getDefaultDisplay", "()Landroid/view/Display;");
+        if (!get_display) return 60;
+        jobject display = env->CallObjectMethod(manager, get_display);
+        if (env->ExceptionCheck() || !display) return 60;
+        jclass display_class = env->GetObjectClass(display);
+        if (!display_class) return 60;
+        jmethodID get_rate = env->GetMethodID(display_class, "getRefreshRate", "()F");
+        if (!get_rate) return 60;
+        const float rate = env->CallFloatMethod(display, get_rate);
+        return env->ExceptionCheck() ? 60 : rate;
+    }();
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->PopLocalFrame(nullptr);
+    return hz;
+}
+
+inline void android_refresh_changed(int64_t period_ns, void* data) {
+    auto* s = static_cast<AndroidState*>(data);
+    if (period_ns <= 0) return;
+    s->owner->display_refresh(1000000000.0 / double(period_ns));
+    s->owner->next_frame_at = {};
+}
+
+inline void android_watch_refresh(AndroidState* s) {
+    // API 30+ notifies the native looper when the display mode changes. Dynamic
+    // lookup keeps the same binary loadable on the minimum supported API 29.
+    using Register = void (*)(AChoreographer*, AndroidState::RefreshCallback, void*);
+    const auto subscribe = reinterpret_cast<Register>(dlsym(RTLD_DEFAULT, "AChoreographer_registerRefreshRateCallback"));
+    const auto unsubscribe = reinterpret_cast<AndroidState::UnregisterRefresh>(
+        dlsym(RTLD_DEFAULT, "AChoreographer_unregisterRefreshRateCallback"));
+    if (!subscribe || !unsubscribe) return;
+    s->choreographer = AChoreographer_getInstance();
+    if (!s->choreographer) return;
+    s->unregister_refresh = unsubscribe;
+    subscribe(s->choreographer, android_refresh_changed, s);
+}
+
+inline void android_advance_inset(AndroidState* s, float dt) {
+    const float target = float(s->ime_inset_target);
+    s->ime_inset_position += (target - s->ime_inset_position) * std::min(1.f, dt * 12.f);
+    if (std::fabs(target - s->ime_inset_position) <= 3.f)
+        s->ime_inset_position = target;
+    // Keep the fractional remainder between frames. Rounding each step to int
+    // can stop 4+ pixels short forever at 120/144 Hz and keep the CPU awake.
+    s->ime_inset = int(std::lround(s->ime_inset_position));
+    s->ime_anim_pending = s->ime_inset_position != target;
+}
+
+// 通过 Java 侧 AinoImeView 的 showIme/hideIme 弹收软键盘（带 InputConnection
+// 的 View 才有资格 serve，纯 C 的 ANativeActivity_showSoftInput 会被拒绝）
+inline void android_ime_show(AndroidState* s, bool show) {
+    if (!s || !s->app) return;
+    android_ime_call(s->app, show ? "showIme" : "hideIme");
+}
+
+// -----------------------------------------------------------------------------
+//  文字：AFontMatcher 选字 + FreeType 光栅化
+// -----------------------------------------------------------------------------
+class AndroidTextRenderer final : public TextRenderer {
+public:
+    void init(float dpi_scale, const std::string& family, const std::string& mono) override {
+        (void)dpi_scale;
+        family_ = family.empty() ? std::string("sans-serif") : family;
+        mono_   = mono.empty() ? std::string("monospace") : mono;
+        // FreeType：Android 上没有可 dlopen 的公开 libfreetype，构建脚本在
+        // 配置期下载官方源码包并静态链接（裁剪到 truetype+sfnt+smooth+psnames）。
+        ready_ = FT_Init_FreeType(&ft_) == 0;
+        matcher_ = AFontMatcher_create();
+        if (!ready_ || !matcher_)
+            android_diag("text init failed: freetype=%d matcher=%d family='%s' mono='%s'",
+                         ready_ ? 1 : 0, matcher_ ? 1 : 0, family_.c_str(), mono_.c_str());
+    }
+
+    void release() override {
+        for (auto& kv : faces_) if (kv.second.face) FT_Done_Face(kv.second.face);
+        faces_.clear();
+        glyphs_.clear();
+        glyph_bytes_ = 0;
+        match_cache_.clear();
+        metrics_.clear();
+        if (matcher_) { AFontMatcher_destroy(matcher_); matcher_ = nullptr; }
+        if (ft_) { FT_Done_FreeType(ft_); ft_ = nullptr; }
+        ready_ = false;
+    }
+
+    float measure(const std::string& utf8, float size, int weight) override {
+        float w = 0.0f;
+        if (sum_advances(utf8, size, weight, false, w)) return w;
+        return float(utf8_count(utf8)) * size * 0.55f;
+    }
+    float measure_mono(const std::string& utf8, float size, int weight) override {
+        float w = 0.0f;
+        if (sum_advances(utf8, size, weight, true, w)) return w;
+        return measure(utf8, size, weight);
+    }
+    float ascent(float size, int weight) override {
+        if (const Metrics* m = metrics_for(size, weight, false)) return float(m->asc);
+        return size * 0.8f;
+    }
+    float ascent_mono(float size, int weight) override {
+        if (const Metrics* m = metrics_for(size, weight, true)) return float(m->asc);
+        return ascent(size, weight);
+    }
+    float line_height(float size, int weight) override {
+        if (const Metrics* m = metrics_for(size, weight, false)) return float(m->asc + m->desc);
+        return size * 1.4f;
+    }
+    void draw(Canvas& cv, const std::string& utf8, float x, float y_top,
+              float size, int weight, const Color& c, const Rect& clip) override {
+        draw_impl(cv, utf8, x, y_top, size, weight, c, clip, false);
+    }
+    void draw_mono(Canvas& cv, const std::string& utf8, float x, float y_top,
+                   float size, int weight, const Color& c, const Rect& clip) override {
+        draw_impl(cv, utf8, x, y_top, size, weight, c, clip, true);
+    }
+
+private:
+    struct Face {
+        FT_Face face = nullptr;
+        int index = 0;
+        int px = 0;             // 当前设置的像素字号（换字号要重新 FT_Set_Pixel_Sizes）
+    };
+    struct Glyph {
+        int left = 0, top = 0, w = 0, h = 0;
+        int adv = 0;            // 26.6 定点
+        std::vector<uint8_t> gray;
+    };
+    struct Metrics { int asc = 0, desc = 0; };
+    struct FontRef { std::string path; int index = 0; bool valid = false; };
+
+    // Ui 的字重取值五花八门（400/510/610/730…），Android 的静态字重是离散档位，
+    // 按区间折到最近的一档。AFontMatcher_setStyle 的权重语义与 CSS 一致。
+    static uint32_t weight_bucket(int weight) {
+        if (weight < 350) return AFONT_WEIGHT_LIGHT;        // 300
+        if (weight < 450) return AFONT_WEIGHT_NORMAL;       // 400
+        if (weight < 550) return AFONT_WEIGHT_MEDIUM;       // 500
+        if (weight < 650) return AFONT_WEIGHT_SEMI_BOLD;    // 600
+        return AFONT_WEIGHT_BOLD;                           // 700
+    }
+    static uint64_t cache_key(bool mono, int wb, uint32_t cp, int px) {
+        return (uint64_t(mono ? 1 : 0) << 57) | (uint64_t(uint32_t(wb) & 0x3FF) << 47)
+             | (uint64_t(cp) << 11) | uint64_t(uint32_t(px) & 0x7FF);
+    }
+    static uint64_t font_key(bool mono, int wb, uint32_t cp) {
+        return (uint64_t(mono ? 1 : 0) << 57) | (uint64_t(uint32_t(wb) & 0x3FF) << 47) | cp;
+    }
+    static uint64_t face_key(const FontRef& ref) {
+        return uint64_t(std::hash<std::string>{}(ref.path)) ^ (uint64_t(uint32_t(ref.index)) << 32) ^ 0x9E3779B9u;
+    }
+
+    // 按字符找字体：matcher 以"这个码点"为输入，命中结果按 (家族槽, 字重档, 码点)
+    // 缓存 —— 选字只跟家族/字重/文字有关，跟字号无关，暖机后零开销。
+    const FontRef& resolve_font(uint32_t cp, int wb, bool mono) {
+        const uint64_t key = font_key(mono, wb, cp);
+        const auto found = match_cache_.find(key);
+        if (found != match_cache_.end()) return found->second;
+        FontRef ref;
+        if (matcher_) {
+            uint16_t units[2] = {0, 0};
+            uint32_t n = 1;
+            if (cp >= 0x10000) {
+                const uint32_t v = cp - 0x10000;
+                units[0] = uint16_t(0xD800 + (v >> 10));
+                units[1] = uint16_t(0xDC00 + (v & 0x3FF));
+                n = 2;
+            } else units[0] = uint16_t(cp);
+            AFontMatcher_setStyle(matcher_, uint32_t(weight_bucket(wb)), false);
+            uint32_t run = 0;
+            AFont* font = AFontMatcher_match(matcher_, mono ? mono_.c_str() : family_.c_str(),
+                                             units, n, &run);
+            if (font) {
+                const char* path = AFont_getFontFilePath(font);
+                if (path && *path) { ref.path = path; ref.index = int(AFont_getCollectionIndex(font)); ref.valid = true; }
+                AFont_close(font);
+            }
+        }
+        return match_cache_.emplace(key, ref).first->second;
+    }
+
+    Face* obtain_face(const FontRef& ref) {
+        if (!ref.valid || !ready_) return nullptr;
+        const uint64_t key = face_key(ref);
+        const auto found = faces_.find(key);
+        if (found != faces_.end()) return &found->second;
+        FT_Face face = nullptr;
+        const FT_Error open_error = FT_New_Face(ft_, ref.path.c_str(), ref.index, &face);
+        if (open_error != 0) {
+            android_diag("FT_New_Face FAILED: %s idx=%d err=0x%x", ref.path.c_str(), ref.index, open_error);
+            // 记住失败结果，别对同一个文件反复打开
+            return &(faces_.emplace(key, Face{}).first->second);
+        }
+        Face entry;
+        entry.face = face;
+        entry.index = ref.index;
+        return &(faces_.emplace(key, entry).first->second);
+    }
+
+    // 主字体的全局度量（ascent/line_height 的稳定来源）
+    const Metrics* metrics_for(float size, int weight, bool mono) {
+        const int px = std::max(1, int(size + 0.5f));
+        const int wb = int(weight_bucket(weight));
+        const uint64_t key = cache_key(mono, wb, 0x20, px);   // 用空格所在的主字体
+        const auto found = metrics_.find(key);
+        if (found != metrics_.end()) return found->second.valid ? &found->second : nullptr;
+        Face* f = obtain_face(resolve_font(' ', wb, mono));
+        MetricsEntry m;
+        if (f && f->face) {
+            if (f->px != px) { FT_Set_Pixel_Sizes(f->face, 0, unsigned(px)); f->px = px; }
+            m.asc  = int((f->face->size->metrics.ascender + 63) / 64);
+            m.desc = int((64 - f->face->size->metrics.descender + 63) / 64);
+            m.valid = true;
+        } else { m.asc = int(size * 0.8f); m.desc = int(size * 0.35f); m.valid = false; }
+        return &(metrics_.emplace(key, m).first->second);
+    }
+
+    const Glyph& glyph_for(uint32_t cp, float size, int weight, bool mono) {
+        const int px = std::max(1, int(size + 0.5f));
+        const int wb = int(weight_bucket(weight));
+        const uint64_t key = cache_key(mono, wb, cp, px);
+        const auto found = glyphs_.find(key);
+        if (found != glyphs_.end()) return found->second;
+        // 缓存预算：超了整体清空（X11 用逐条 reap；这里是 P0，先选简单正确的）
+        if (glyph_bytes_ > uint64_t(4u << 20)) {
+            glyphs_.clear();
+            glyph_bytes_ = 0;
+        }
+        Glyph g;
+        const FontRef& ref = resolve_font(cp, wb, mono);
+        if (Face* f = obtain_face(ref); f && f->face) {
+            if (f->px != px) { FT_Set_Pixel_Sizes(f->face, 0, unsigned(px)); f->px = px; }
+            const uint32_t gi = FT_Get_Char_Index(f->face, cp);
+            if (gi && FT_Load_Glyph(f->face, gi, FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL) == 0) {
+                const FT_GlyphSlot slot = f->face->glyph;
+                const FT_Bitmap& bm = slot->bitmap;
+                g.left = slot->bitmap_left;
+                g.top  = slot->bitmap_top;
+                g.adv  = int(slot->advance.x);
+                if (bm.pitch >= 0 && (bm.pixel_mode == FT_PIXEL_MODE_GRAY || bm.pixel_mode == FT_PIXEL_MODE_NONE)) {
+                    g.w = int(bm.width);
+                    g.h = int(bm.rows);
+                    g.gray.resize(size_t(g.w) * size_t(g.h));
+                    for (int r = 0; r < g.h; ++r)
+                        std::memcpy(&g.gray[size_t(r) * size_t(g.w)], bm.buffer + size_t(r) * size_t(bm.pitch),
+                                    size_t(g.w));
+                }
+                glyph_bytes_ += uint64_t(g.gray.capacity());
+            }
+            if (!g.adv) g.adv = int(px) << 6;
+        } else {
+            g.adv = int(size * 0.6f * 64.0f);   // 没有可用字体：给个宽度让布局不至于塌
+        }
+        return glyphs_.emplace(key, std::move(g)).first->second;
+    }
+
+    bool sum_advances(const std::string& utf8, float size, int weight, bool mono, float& out) {
+        if (utf8.empty() || !ready_) return false;
+        out = 0.0f;
+        size_t i = 0;
+        while (i < utf8.size()) {
+            uint32_t cp = 0;
+            const int n = utf8_decode_n(utf8.c_str() + i, utf8.size() - i, &cp);
+            i += size_t(n < 1 ? 1 : n);
+            out += float(glyph_for(cp, size, weight, mono).adv) * (1.0f / 64.0f);
+        }
+        return true;
+    }
+
+    void draw_impl(Canvas& cv, const std::string& utf8, float x, float y_top,
+                   float size, int weight, const Color& c, const Rect& clip, bool mono) {
+        if (utf8.empty() || !ready_) return;
+        const Metrics* m = metrics_for(size, weight, mono);
+        const int baseline = int(y_top + 0.5f) + (m ? m->asc : int(size * 0.8f));
+        int pen = int(x * 64.0f + 0.5f);   // 26.6 定点，避免逐字累积误差
+        int clip_x0 = cv.clipped ? std::max(0, cv.clip_x0) : 0;
+        int clip_y0 = cv.clipped ? std::max(0, cv.clip_y0) : 0;
+        int clip_x1 = cv.clipped ? std::min(cv.w, cv.clip_x1) : cv.w;
+        int clip_y1 = cv.clipped ? std::min(cv.h, cv.clip_y1) : cv.h;
+        if (clip.w >= 0.0f) {
+            clip_x0 = std::max(clip_x0, int(std::ceil(clip.x)));
+            clip_y0 = std::max(clip_y0, int(std::ceil(clip.y)));
+            clip_x1 = std::min(clip_x1, int(std::ceil(clip.right())));
+            clip_y1 = std::min(clip_y1, int(std::ceil(clip.bottom())));
+        }
+        if (clip_x1 <= clip_x0 || clip_y1 <= clip_y0) return;
+        size_t i = 0;
+        while (i < utf8.size()) {
+            uint32_t cp = 0;
+            const int n = utf8_decode_n(utf8.c_str() + i, utf8.size() - i, &cp);
+            i += size_t(n < 1 ? 1 : n);
+            const Glyph& g = glyph_for(cp, size, weight, mono);
+            const int gx = (pen >> 6) + g.left;
+            const int gy = baseline - g.top;
+            if (g.w > 0 && g.h > 0) {
+                const int x0 = std::max(gx, clip_x0), x1 = std::min(gx + g.w, clip_x1);
+                const int y0 = std::max(gy, clip_y0), y1 = std::min(gy + g.h, clip_y1);
+                for (int py = y0; py < y1 && x1 > x0; ++py) {
+                    const uint8_t* row = g.gray.data() + size_t(py - gy) * size_t(g.w) + size_t(x0 - gx);
+                    cv.blend_mask_row8(py, x0, x1, c, row);
+                }
+            }
+            pen += g.adv;
+        }
+    }
+
+    FT_Library ft_ = nullptr;
+    AFontMatcher* matcher_ = nullptr;
+    bool ready_ = false;
+    std::string family_, mono_;
+    std::unordered_map<uint64_t, Face> faces_;
+    std::unordered_map<uint64_t, Glyph> glyphs_;
+    std::unordered_map<uint64_t, FontRef> match_cache_;
+    struct MetricsEntry : Metrics { bool valid = false; };
+    std::unordered_map<uint64_t, MetricsEntry> metrics_;
+    uint64_t glyph_bytes_ = 0;
+};
+
+// -----------------------------------------------------------------------------
+//  surface 生命周期与输入
+// -----------------------------------------------------------------------------
+// 通用唤醒管道的 looper 回调：后台 wake()/IME 提交醒来即重绘（UI 线程执行）
+inline int android_wake_cb(int fd, int events, void* data) {
+    auto* s = static_cast<AndroidState*>(data);
+    if (s && s->owner && s->owner->wake_signal.consume()) {
+        s->owner->need_frame = true;
+        s->content_render_next = true;
+    }
+    return 1;   // 继续接收
+}
+
+// insets 唤醒管道的 looper 回调：排空字节并排定一帧（与 poll 同线程，无竞争）
+inline int android_ime_wake_cb(int fd, int events, void* data) {
+    auto* s = static_cast<AndroidState*>(data);
+    if (s && android_ime_wake_signal().consume()) {
+        if (s->owner) s->owner->need_frame = true;
+    }
+    return 1;   // 继续接收
+}
+
+
+// (re)绑定 surface：算密度与 render_scale，设置缓冲几何，刷新逻辑尺寸。
+// 转屏 / 分屏都会走这里；Ui 对象不动，输入框内容和滚动位置得以保留。
+inline void android_surface_resized(AndroidState* s) {
+    Window::Impl* o = s->owner;
+    ANativeWindow* win = s->surface;
+    if (!o || !win) return;
+    o->display_refresh(android_display_refresh(s->app));
+    int32_t density = ACONFIGURATION_DENSITY_NONE;
+    if (s->app && s->app->config) density = AConfiguration_getDensity(s->app->config);
+    if (density <= 0) density = 160;
+    const float ds = o->cfg.high_dpi ? clampf(float(density) / 160.0f, 1.0f, 4.0f) : 1.0f;
+    // render_scale：0 = 跟满当前窗口的物理分辨率（清晰度优先；每次窗口尺寸
+    // 变化都按新尺寸重设缓冲，转屏/分屏自动跟随）。想省电可以显式给 <1 的值。
+    float rs = o->cfg.render_scale;
+    if (!std::isfinite(rs) || rs <= 0.0f) rs = 1.0f;
+    rs = clampf(rs, 0.25f, 1.0f);
+    // 先恢复系统尺寸；否则重复 resize 会再次缩小上一次已经缩放过的缓冲。
+    ANativeWindow_setBuffersGeometry(win, 0, 0, WINDOW_FORMAT_RGBA_8888);
+    const int32_t pw = ANativeWindow_getWidth(win);
+    const int32_t ph = ANativeWindow_getHeight(win);
+    if (pw <= 0 || ph <= 0) return;
+    s->device_scale = ds;
+    s->render_scale = rs;
+    s->pw = pw;
+    s->ph = ph;
+    const int bw = std::max(1, int(float(pw) * rs + 0.5f));
+    const int bh = std::max(1, int(float(ph) * rs + 0.5f));
+    ANativeWindow_setBuffersGeometry(win, bw, bh, WINDOW_FORMAT_RGBA_8888);
+    o->scale = ds * rs;
+    o->client_w = bw;
+    o->client_h = bh;
+    o->need_frame = true;
+}
+
+inline int android_map_keycode(int32_t keycode) {
+    if (keycode >= AKEYCODE_A && keycode <= AKEYCODE_Z) return int('A') + (keycode - AKEYCODE_A);
+    if (keycode >= AKEYCODE_0 && keycode <= AKEYCODE_9) return int('0') + (keycode - AKEYCODE_0);
+    switch (keycode) {
+        case AKEYCODE_DEL:         return KEY_BACKSPACE;
+        case AKEYCODE_FORWARD_DEL: return KEY_DELETE;
+        case AKEYCODE_TAB:         return KEY_TAB;
+        case AKEYCODE_ENTER:
+        case AKEYCODE_NUMPAD_ENTER:return KEY_ENTER;
+        case AKEYCODE_ESCAPE:      return KEY_ESC;
+        case AKEYCODE_SPACE:       return KEY_SPACE;
+        case AKEYCODE_DPAD_LEFT:   return KEY_LEFT;
+        case AKEYCODE_DPAD_RIGHT:  return KEY_RIGHT;
+        case AKEYCODE_DPAD_UP:     return KEY_UP;
+        case AKEYCODE_DPAD_DOWN:   return KEY_DOWN;
+        case AKEYCODE_MOVE_HOME:   return KEY_HOME;
+        case AKEYCODE_MOVE_END:    return KEY_END;
+        case AKEYCODE_PAGE_UP:     return KEY_PAGEUP;
+        case AKEYCODE_PAGE_DOWN:   return KEY_PAGEDOWN;
+        case AKEYCODE_SHIFT_LEFT:
+        case AKEYCODE_SHIFT_RIGHT: return KEY_SHIFT;
+        case AKEYCODE_CTRL_LEFT:
+        case AKEYCODE_CTRL_RIGHT:  return KEY_CTRL;
+        case AKEYCODE_ALT_LEFT:
+        case AKEYCODE_ALT_RIGHT:   return KEY_ALT;
+        case AKEYCODE_F1: return KEY_F1;  case AKEYCODE_F2: return KEY_F2;
+        case AKEYCODE_F3: return KEY_F3;  case AKEYCODE_F4: return KEY_F4;
+        case AKEYCODE_F5: return KEY_F5;  case AKEYCODE_F6: return KEY_F6;
+        case AKEYCODE_F7: return KEY_F7;  case AKEYCODE_F8: return KEY_F8;
+        case AKEYCODE_F9: return KEY_F9;  case AKEYCODE_F10: return KEY_F10;
+        case AKEYCODE_F11: return KEY_F11; case AKEYCODE_F12: return KEY_F12;
+        default: return 0;
+    }
+}
+
+// 字符级输入：软键盘在没有 InputConnection 时会退化成硬件风格的按键流，
+// 硬件键盘也是同一通道 —— 把 AKEYCODE 折算成 ASCII 塞进 text_in。
+// 组合输入（拼音组字等走 commitText 的 IME 路径）没有 C 接口，仍需 Java 桥。
+inline int android_keycode_char(int32_t keycode, bool shift) {
+    if (keycode >= AKEYCODE_A && keycode <= AKEYCODE_Z)
+        return (shift ? 'A' : 'a') + (keycode - AKEYCODE_A);
+    if (keycode >= AKEYCODE_0 && keycode <= AKEYCODE_9)
+        return '0' + (keycode - AKEYCODE_0);
+    switch (keycode) {
+        case AKEYCODE_SPACE:          return ' ';
+        case AKEYCODE_COMMA:          return ',';
+        case AKEYCODE_PERIOD:         return '.';
+        case AKEYCODE_MINUS:          return shift ? '_' : '-';
+        case AKEYCODE_EQUALS:         return shift ? '+' : '=';
+        case AKEYCODE_LEFT_BRACKET:   return shift ? '{' : '[';
+        case AKEYCODE_RIGHT_BRACKET:  return shift ? '}' : ']';
+        case AKEYCODE_BACKSLASH:      return shift ? '|' : '\\';
+        case AKEYCODE_SEMICOLON:      return shift ? ':' : ';';
+        case AKEYCODE_APOSTROPHE:     return shift ? '"' : '\'';
+        case AKEYCODE_SLASH:          return shift ? '?' : '/';
+        case AKEYCODE_AT:             return '@';
+        case AKEYCODE_PLUS:           return '+';
+        case AKEYCODE_STAR:           return '*';
+        case AKEYCODE_POUND:          return '#';
+        default:                      return 0;
+    }
+}
+
+inline void android_handle_key(AndroidState* s, AInputEvent* e, bool down) {
+    const int32_t code = AKeyEvent_getKeyCode(e);
+    // 字符级输入：首按与自动重复都产字；Ctrl/Alt 组合键不产字
+    //（与桌面 WM_CHAR / XLookupString 的语义一致）。
+    if (down && !s->key_down[KEY_CTRL] && !s->key_down[KEY_ALT]) {
+        const bool shift = (AKeyEvent_getMetaState(e) & AMETA_SHIFT_ON) != 0;
+        const int ch = android_keycode_char(code, shift);
+        if (ch) {
+            s->text_in.push_back(char(ch));
+            s->owner->need_frame = true;
+        }
+    }
+    const int key = android_map_keycode(code);
+    if (key <= 0 || key >= KEY_COUNT) return;
+    if (down) {
+        const int32_t os_repeat = AKeyEvent_getRepeatCount(e);
+        if (s->key_down[key] && os_repeat > 0) {
+            // 按住不放：只累计 key_repeat（对齐 Win32 WM_KEYDOWN bit30 的语义）
+            const int32_t count = std::max(1, os_repeat);
+            s->key_repeat[key] = uint8_t(std::min(255, int(s->key_repeat[key]) + int(count)));
+        } else if (!s->key_down[key]) {
+            // 首按。修饰位在按下这一刻定格
+            s->key_down[key] = true;
+            s->key_pressed[key] = true;
+            s->key_ctrl[key]  = s->key_down[KEY_CTRL];
+            s->key_shift[key] = s->key_down[KEY_SHIFT];
+            s->key_alt[key]   = s->key_down[KEY_ALT];
+        }
+    } else {
+        s->key_down[key] = false;
+    }
+    s->owner->need_frame = true;
+    s->owner->move_only = false;
+    s->content_render_next = true;
+    s->owner->next_frame_at = std::chrono::steady_clock::now();
+}
+
+inline void android_touch_begin(AndroidState* s, float px, float py) {
+    const float ds = s->owner->scale / s->render_scale;
+    const uint64_t now = android_now_ms();
+    s->mx = px;
+    s->my = py;
+    // 双击判定与 Wayland 同款：400ms 内、位移小于约 5 逻辑像素。
+    const float dx = px - s->click_x, dy = py - s->click_y;
+    s->clicks = (now - s->click_time_ms < 400 && dx * dx + dy * dy < 25.0f * ds * ds) ? 2 : 1;
+    s->click_time_ms = now;
+    s->click_x = px;
+    s->click_y = py;
+    s->gesture_axis = 0;
+    s->touch_scroll = false;
+    s->touch_start_x = px;
+    s->touch_start_y = py;
+    s->touch_last_y = py;
+    s->btn_down[0] = true;
+    s->btn_pressed[0] = true;
+}
+
+// 手势阈值（逻辑像素）。Android 的 touch slop 是 8dp，但竖持拇指按下按钮时
+// 的自然漂移常达 10~15px，阈值太小会把"想点击"误判成"想滚动"—— 表现是
+// 按下有反馈、抬手却不生效（多点几次才中，且状态直接跳变、跳过动画）。
+inline constexpr float kAinoTouchSlop = 24.0f;
+
+inline void android_touch_move(AndroidState* s, float px, float py) {
+    const float ds = s->owner->scale / s->render_scale;
+    s->mx = px;
+    s->my = py;
+    if (!s->btn_down[0] && s->gesture_axis != 1) { s->mx = px; s->my = py; return; }
+    const float dx = px - s->touch_start_x, dy = py - s->touch_start_y;
+    if (s->gesture_axis == 0) {
+        // 方向未定：超过阈值后按主导轴锁死，本次触摸不再改判。
+        // 纵向要"明显竖直"（|dy| ≥ 1.5|dx|）才算滚动意图 —— 斜着滑不算。
+        const float threshold = kAinoTouchSlop * ds;
+        if (std::fabs(dx) < threshold && std::fabs(dy) < threshold) {
+            s->mx = px;   // 阈值内也更新位置：滑块跟手需要
+            s->my = py;
+            return;
+        }
+        if (std::fabs(dy) >= std::fabs(dx) * 1.5f) {
+            s->gesture_axis = 1;   // 竖向 → 滚动：控件不再"按住"
+            s->touch_scroll = true;
+            s->btn_down[0] = false;
+            s->btn_pressed[0] = false; // DOWN/MOVE may be drained before the same frame.
+        } else {
+            s->gesture_axis = 2;   // 横向 → 保持按压拖动（滑块、拖动条跟手）。
+        }
+    }
+    if (s->gesture_axis == 1) {
+        // 手指向下（py 增大）= 想看上面的内容 = 滚轮向上（正值），与 X11 Button4 同号。
+        s->wheel += (py - s->touch_last_y) / (40.0f * ds);
+        s->touch_last_y = py;
+    } else {
+        s->mx = px;
+        s->my = py;
+    }
+}
+
+inline void android_touch_end(AndroidState* s, bool cancel, float py) {
+    if (cancel || s->touch_scroll) s->btn_pressed[0] = false;
+    if (!cancel) {
+        // Once scrolling owns the gesture, UP must never become a click, even
+        // if the finger returns near the starting point.
+        if (!s->touch_scroll) {
+            s->btn_released[0] = true;
+            s->ime_tap_rearm = true;   // 一次点击完成：可能意图唤出键盘（由 ime_pos 决定）
+        }
+    }
+    s->btn_down[0] = false;
+    s->gesture_axis = 0;
+    s->touch_scroll = false;
+}
+
+inline int32_t android_handle_input(AndroidApp* app, AInputEvent* e) {
+    auto* s = static_cast<AndroidState*>(app->userData);
+    if (!s || !s->owner) return 0;
+    const int32_t type = AInputEvent_getType(e);
+    if (type == AINPUT_EVENT_TYPE_MOTION) {
+        // v1 只跟第一根手指：POINTER_DOWN 视为转滚动，POINTER_UP 只在抬起的是
+        // 指针 0 时才当作抬手（Android 移除指针后其余指针的下标会前移，不追）。
+        const uint32_t action = uint32_t(AMotionEvent_getAction(e)) & AMOTION_EVENT_ACTION_MASK;
+        const float px = AMotionEvent_getX(e, 0);
+        const float py = AMotionEvent_getY(e, 0);
+        switch (action) {
+            case AMOTION_EVENT_ACTION_DOWN:
+                android_touch_begin(s, px, py);
+                break;
+            case AMOTION_EVENT_ACTION_POINTER_DOWN:
+                if (s->gesture_axis != 1) {   // 第二根手指：一律转入滚动
+                    s->gesture_axis = 1;
+                    s->touch_scroll = true;
+                    s->btn_down[0] = false;
+                    s->btn_pressed[0] = false;
+                    s->touch_last_y = py;
+                }
+                break;
+            case AMOTION_EVENT_ACTION_MOVE:
+                android_touch_move(s, px, py);
+                break;
+            case AMOTION_EVENT_ACTION_UP:
+                s->mx = px; s->my = py;
+                android_touch_end(s, false, py);
+                break;
+            case AMOTION_EVENT_ACTION_POINTER_UP: {
+                const uint32_t index = (uint32_t(AMotionEvent_getAction(e)) & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> 8;
+                if (index == 0) android_touch_end(s, false, py);
+                break;
+            }
+            case AMOTION_EVENT_ACTION_CANCEL:
+                android_touch_end(s, true, py);
+                break;
+            default: return 0;
+        }
+        s->owner->need_frame = true;
+        s->owner->move_only = false;
+        s->content_render_next = true;   // 源头标记：触摸是内容变化，全量重绘
+        // 点击边沿立即出帧，避免快速点击的按下与抬起被合并；连续移动
+        // 保留已有截止时间，累计位移只在下一次正常出帧时消费。
+        if (action != AMOTION_EVENT_ACTION_MOVE)
+            s->owner->next_frame_at = std::chrono::steady_clock::now() - std::chrono::milliseconds(1);
+        return 1;
+    }
+    if (type == AINPUT_EVENT_TYPE_KEY) {
+        const int32_t code = AKeyEvent_getKeyCode(e);
+        if (code == AKEYCODE_BACK) {
+            // 键盘开着：BACK 先收键盘，不退出应用；否则交给系统退出 Activity。
+            if (s->ime_shown) {
+                android_ime_show(s, false);
+                s->ime_shown = false;
+                return 1;
+            }
+            return 0;
+        }
+        const int32_t action = AKeyEvent_getAction(e);
+        if (action == AKEY_EVENT_ACTION_DOWN) android_handle_key(s, e, true);
+        else if (action == AKEY_EVENT_ACTION_UP) android_handle_key(s, e, false);
+        return 1;
+    }
+    return 0;
+}
+
+inline void android_handle_cmd(AndroidApp* app, int32_t cmd) {
+    // Window 还没构造（android_run 等窗口阶段）：只有 DESTROY 值得理会，
+    // 它由 destroyRequested 体现，其余命令等窗口就绪后再来。
+    auto* s = static_cast<AndroidState*>(app->userData);
+    if (!s) return;
+    Window::Impl* o = s->owner;
+    switch (cmd) {
+        case AINO_APP_CMD_INIT_WINDOW:
+            if (app->window && app->window != s->surface) s->surface = app->window;
+            s->release_frame();
+            android_surface_resized(s);
+            o->need_frame = true;
+            break;
+        case AINO_APP_CMD_TERM_WINDOW:
+            s->release_frame();
+            s->surface = nullptr;
+            o->canvas.px = nullptr;      // render() 守卫见 surface 为空即跳过
+            break;
+        case AINO_APP_CMD_WINDOW_RESIZED:
+        case AINO_APP_CMD_CONTENT_RECT_CHANGED:
+        case AINO_APP_CMD_CONFIG_CHANGED:
+            if (s->surface) android_surface_resized(s);
+            break;
+        case AINO_APP_CMD_GAINED_FOCUS:
+            o->need_frame = true;
+            break;
+        case AINO_APP_CMD_LOST_FOCUS:
+            // 失焦清修饰键与按住状态（对齐桌面端 WM_KILLFOCUS / FocusOut 语义）
+            for (int i = 0; i < KEY_COUNT; ++i) s->key_down[i] = false;
+            for (int i = 0; i < 3; ++i) s->btn_down[i] = false;
+            s->gesture_axis = 0;
+            s->touch_scroll = false;
+            o->need_frame = true;
+            break;
+        case AINO_APP_CMD_PAUSE:
+            s->release_frame();
+            s->paused = true;
+            break;
+        case AINO_APP_CMD_RESUME:
+            s->paused = false;
+            o->display_refresh(android_display_refresh(s->app));
+            o->need_frame = true;
+            break;
+        case AINO_APP_CMD_DESTROY:
+            s->paused = true;
+            s->surface = nullptr;
+            o->canvas.px = nullptr;
+            o->running = false;
+            break;
+        default: break;
+    }
+    if (cmd != AINO_APP_CMD_PAUSE) s->content_render_next = true;
+    o->wake_signal.notify();
+}
+
+inline void android_feed_input(AndroidState* s) {
+    Window::Impl* o = s->owner;
+    Ui::Impl* u = o->ui.impl;
+    Input& in = u->input;
+    // 触摸坐标是**窗口物理像素**（1080 宽那一侧）；转逻辑坐标只除设备密度，
+    // 不能含 render_scale —— 缓冲是低分辨率渲染、系统放大显示的，逻辑坐标
+    // 必须回到"窗口/密度"那一侧，否则点击命中区会整体偏移 render_scale 倍。
+    // 软键盘弹出时呈现整页上移 ime_pan：屏幕上的一点对应布局里更低的内容，
+    // 命中判定要加回平移量。
+    const float ds = s->device_scale;
+    const Vec2 prev = in.mouse;
+    in.mouse = Vec2(s->mx / ds, (s->my + float(s->ime_pan) / s->render_scale) / ds);
+    in.mouse_prev = prev;
+    in.mouse_delta = Vec2(in.mouse.x - prev.x, in.mouse.y - prev.y);
+    in.touch_scrolling = s->touch_scroll || (s->wheel != 0.f && !s->btn_down[0]);
+    in.pointer_hover = !in.touch_scrolling && (s->btn_down[0] || s->btn_released[0]);
+    if (in.touch_scrolling || (!s->btn_down[0] && !s->btn_released[0])) {
+        u->active = 0; u->active_scope_id = 0;
+    }
+    for (int i = 0; i < 3; ++i) { in.pressed[i] = s->btn_pressed[i]; in.released[i] = s->btn_released[i]; in.down[i] = s->btn_down[i]; }
+    in.wheel = s->wheel;
+    in.double_click = (s->clicks >= 2);
+    in.click_count = s->clicks;
+    in.text_input = s->text_in;
+    in.text_edits.clear();
+    in.text_edits.swap(s->ime_edits);
+    for (int i = 0; i < KEY_COUNT; ++i) {
+        in.key_down[i] = s->key_down[i]; in.key_pressed[i] = s->key_pressed[i];
+        in.key_repeat[i] = s->key_repeat[i];
+        in.key_ctrl[i] = s->key_ctrl[i]; in.key_shift[i] = s->key_shift[i]; in.key_alt[i] = s->key_alt[i];
+    }
+    in.dragging = s->btn_down[0];
+    for (int i = 0; i < 3; ++i) { s->btn_pressed[i] = false; s->btn_released[i] = false; }
+    s->wheel = 0.0f; s->clicks = 0; s->text_in.clear();
+    for (int i = 0; i < KEY_COUNT; ++i) { s->key_pressed[i] = false; s->key_repeat[i] = 0; }
+}
+
+// 驱动 glue 的 ALooper 源（cmd + input），把就绪的命令与输入事件全部处理掉。
+// timeout_ms = 0 不等待；<0 阻塞到有事件。
+// 输入队列处理：取事件 → 预派发 → 交给应用 → 结束事件
+inline void android_process_input(AndroidApp* app) {
+    if (!app->inputQueue) return;
+    AInputEvent* event = nullptr;
+    while (AInputQueue_getEvent(app->inputQueue, &event) >= 0) {
+        if (AInputQueue_preDispatchEvent(app->inputQueue, event)) continue;
+        int32_t handled = 0;
+        if (app->onInputEvent) handled = app->onInputEvent(app, event);
+        AInputQueue_finishEvent(app->inputQueue, event, handled);
+    }
+}
+
+// 输入队列的 looper 回调
+inline int android_input_cb(int fd, int events, void* data) {
+    android_process_input(static_cast<AndroidApp*>(data));
+    return 1;
+}
+
+inline bool android_dispatch_pending(AndroidApp* app);
+
+inline int android_command_cb(int, int, void* data) {
+    static_cast<AndroidApp*>(data)->commands.consume();
+    return 1;
+}
+
+// 生命周期交接须先于下一次输入或绘制。所有唤醒源都注册在 looper 上，
+// timeout_ms<0 时可以真正等待事件，不需要固定频率轮询。
+inline void android_pump(AndroidApp* app, int timeout_ms) {
+    if (!app || !app->looper) return;
+    if (android_dispatch_pending(app) || app->destroyRequested) return;
+    ALooper_pollOnce(timeout_ms, nullptr, nullptr, nullptr);
+    android_dispatch_pending(app);
+}
+
+inline void android_create(Window* self, const WindowConfig& cfg) {
+    Window::Impl* o = self->impl;
+    detail::AndroidApp* app = android_app_ref();
+    if (!app) {
+        android_trace("android_create: 不在 android_run 内，无法创建窗口");
+        return;   // ok() == false
+    }
+    if (!cfg.native_surface) {
+        android_trace("android_create: 需要 WindowConfig::native_surface（由 android_run 提供）");
+        return;
+    }
+    auto* s = new AndroidState();
+    char profile_property[PROP_VALUE_MAX]{};
+    __system_property_get("debug.aino.profile", profile_property);
+    s->profile = profile_property[0] == '1';
+    if (s->profile) o->ui.impl->prof_on = true;
+    s->owner = o;
+    s->app = app;
+    s->paused = app->activity_paused;
+    o->native = s;
+    app->userData = s;
+    app->onAppCmd = android_handle_cmd;
+    app->onInputEvent = android_handle_input;
+    android_watch_refresh(s);
+    if (app->window) { s->surface = app->window; android_surface_resized(s); }
+    {
+        std::lock_guard<std::mutex> lock(android_ime_mutex());
+        android_ime_edits().clear();
+        android_ime_keys().clear();
+        android_ime_inset() = 0;
+        android_ime_wake_signal().consume();
+        if (++android_ime_generation() == 0) ++android_ime_generation();
+        android_ime_owner() = o;
+    }
+    // JNI 写入的信号就是 looper 监听的信号；进程内复用这一个管道，
+    // 不再分配未使用、销毁时又不能回收的额外 fd。
+    if (ALooper_addFd(app->looper, android_ime_wake_signal().read_descriptor(),
+            ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, android_ime_wake_cb, s) <= 0
+        || ALooper_addFd(app->looper, o->wake_signal.read_descriptor(),
+            ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, android_wake_cb, s) <= 0) {
+        android_diag("wake fd 注册失败：窗口无法安全等待事件");
+        android_destroy(self);
+        return;
+    }
+
+    // 软键盘桥（可选）：类名由应用指定，缺失时只是没有软键盘，应用照常运行
+    android_ime_class_name() = cfg.ime_java_class;
+    if (!android_ime_class_name().empty()) {
+        android_ime_call(app, "attach");
+    }
+
+    AndroidTextRenderer* tr = new AndroidTextRenderer();
+    tr->init(o->scale, o->theme.font_family, o->theme.font_family_mono);
+    o->text = tr;
+    o->ui.impl->text = tr;
+    o->ui.impl->canvas = &o->canvas;
+    // 输入框聚焦时唤出软键盘：Ui 在绘制聚焦输入框的帧里回调 ime_pos，
+    // 经 Java 桥（AinoImeView.showIme，它 serve 了 InputConnection）弹出。
+    // 收起在 render() 帧末统一比对（对应 X11 的 XUnsetICFocus 时机）。
+    Window::Impl* owner = o;
+    o->ui.impl->ime_pos = [owner](float x, float top, float bottom) {
+        owner->ui.impl->ime_owner = true;   // 组字串照旧由 Ui 自己画
+        auto* s = static_cast<AndroidState*>(owner->native);
+        if (!s) return;
+        // 记下光标盒（布局物理坐标，未含呈现平移）—— render() 帧末用它算平移
+        s->ime_caret_top = top;
+        s->ime_caret_bottom = bottom;
+        // 唤出时机（用户期望）：键盘不在屏上，且（焦点刚进入输入框，或用户
+        // 刚点了一次）才唤出。IME 自身收起后焦点仍在，但没有新点击就不再
+        // 自动弹出 —— 否则手动收起的键盘会被立刻拉回。
+        if (s->ime_inset <= 0 && (s->ime_focus_gained || s->ime_tap_rearm)) {
+            android_ime_show(s, true);
+            s->ime_shown = true;
+            s->ime_tap_rearm = false;
+        } else if (s->ime_inset > 0) {
+            s->ime_tap_rearm = false;   // 键盘已在屏上，点击意图已消费
+        }
+    };
+    o->need_frame = true;
+    android_trace("window created: scale=%.2f cfg(%dx%d)", o->scale, o->client_w, o->client_h);
+}
+
+inline void android_destroy(Window* self) {
+    auto* s = static_cast<AndroidState*>(self->impl->native);
+    if (!s) return;
+    if (s->unregister_refresh)
+        s->unregister_refresh(s->choreographer, android_refresh_changed, s);
+    // JNI 仅持有进程级信号，不持有窗口 fd；在相同互斥锁下停止投递后，
+    // UI 线程可注销 looper 回调并正常释放窗口资源。
+    {   std::lock_guard<std::mutex> lock(detail::android_ime_mutex());
+        android_ime_owner() = nullptr;
+        android_ime_edits().clear();
+        android_ime_keys().clear();
+        android_ime_inset() = 0;
+        android_ime_wake_signal().consume();
+    }
+    if (s->app && s->app->looper) {
+        ALooper_removeFd(s->app->looper, android_ime_wake_signal().read_descriptor());
+        ALooper_removeFd(s->app->looper, self->impl->wake_signal.read_descriptor());
+    }
+    if (s->app && !android_ime_class_name().empty()) android_ime_call(s->app, "detach");
+    if (s->app && s->app->userData == s) s->app->userData = nullptr;
+    delete s;
+    self->impl->native = nullptr;
+}
+
+} // namespace detail
+
+bool Window::poll() {
+    Window::Impl* o = impl;
+    detail::AndroidState* s = static_cast<detail::AndroidState*>(o->native);
+    if (!s || !o->running) return false;
+    detail::android_pump(s->app, 0);
+    if (!o->running) return false;
+    // 内容变化的判定只认**源头标记**（content_render_next）：输入/命令回调、
+    // IME 文字与按键、后台 wake 置位。不推断 need_frame 的来历 —— 那无法
+    // 区分"触摸置位"和"动画自排"，一旦误判，触摸帧就会走平移路径拷贝旧帧
+    // （触控失灵）。
+    bool content = s->content_render_next;
+    if (o->wake_signal.consume()) { content = true; s->content_render_next = true; }
+    if (detail::android_ime_wake_signal().consume()) {
+        content = true;
+        s->content_render_next = true;
+    }
+    // IME 桥投递的文字与按键（来自 Java 的 InputConnection 线程）并进本帧。
+    // 文字/按键是**内容变化**：必须置 content_render_next 走全量重绘，
+    // 否则快速路径拷贝旧帧，打字会"看不见"。
+    {   std::lock_guard<std::mutex> lock(detail::android_ime_mutex());
+        if (!detail::android_ime_edits().empty()) {
+            auto& events = detail::android_ime_edits();
+            s->ime_edits.insert(s->ime_edits.end(),
+                std::make_move_iterator(events.begin()), std::make_move_iterator(events.end()));
+            events.clear();
+            s->content_render_next = true;
+        }
+        for (int32_t code : detail::android_ime_keys()) {
+            const int key = detail::android_map_keycode(code);
+            if (key > 0 && key < KEY_COUNT) {
+                s->key_pressed[key] = true;
+                s->content_render_next = true;
+            }
+        }
+        detail::android_ime_keys().clear();
+        const int inset = int(std::lround(float(detail::android_ime_inset()) * s->render_scale));
+        if (inset != s->ime_inset_target) {
+            s->ime_inset_target = inset;
+            s->inset_pending = true;   // 目标变化：平移动画帧，无需全量重绘
+        }
+    }
+    if (s->content_render_next) content = true;
+    // 键盘高度收敛的自排帧：排帧但不算内容（走平移快速路径）
+    if (s->ime_anim_pending) o->need_frame = true;
+    if (content || s->inset_pending) o->need_frame = true;
+    return o->running;
+}
+
+void Window::render() {
+    Window::Impl* o = impl;
+    detail::AndroidState* s = static_cast<detail::AndroidState*>(o->native);
+    if (!s) return;
+    // surface 收回 / 后台暂停期间不出帧（need_frame 保持，回来后立即重画）
+    if (!s->surface || s->paused) return;
+    if (o->ui.impl->frame_open) { o->need_frame = true; return; }
+
+    auto profile_now = []() -> uint64_t {
+        timespec value{}; clock_gettime(CLOCK_MONOTONIC,&value);
+        return uint64_t(value.tv_sec)*1000000u + uint64_t(value.tv_nsec/1000);
+    };
+    const uint64_t profile_start = s->profile ? profile_now() : 0;
+    uint64_t profile_lock = 0, profile_ui = 0, profile_copy = 0;
+    bool profile_content = false;
+    if (s->profile) {
+        auto* p = o->ui.impl;
+        p->pf_image_us = p->pf_blur_us = p->pf_fill_us = p->pf_text_us = p->pf_shadow_us = 0;
+    }
+
+    float dt = o->frame_delta();
+    if (dt > 0.25f) { o->ui.impl->caret_blink += dt - 0.25f; dt = 0.25f; }
+    const bool inset_frame = s->inset_pending || s->ime_anim_pending;
+
+    // 键盘高度向目标值做指数收敛（~300ms，与键盘动画同速）。Java 侧 insets
+    // 只给目标，中间帧由这里自排：动画永远收敛到目标，不会残留半截状态；
+    // 期间自行排帧（need_frame），动画结束自然回到空闲 0% CPU。
+    detail::android_advance_inset(s, dt);
+
+    ANativeWindow_Buffer buffer;
+    const uint64_t lock_started = s->profile ? profile_now() : 0;
+    if (ANativeWindow_lock(s->surface, &buffer, nullptr) != 0 || !buffer.bits) {
+        static int lock_fails = 0;
+        if (lock_fails++ < 3) aino::android_diag("ANativeWindow_lock FAILED (第 %d 次)", lock_fails);
+        o->need_frame = true;   // BufferQueue 偶发拒锁，下一帧重试
+        return;
+    }
+    if (s->profile) profile_lock = profile_now()-lock_started;
+    o->canvas.px = static_cast<uint8_t*>(buffer.bits);
+    o->canvas.w = buffer.width;
+    o->canvas.h = buffer.height;
+    o->canvas.stride = buffer.stride * 4;   // stride 是**像素**，不是字节
+    detail::ScopeExit present([&] {
+        const uint64_t post_started = s->profile ? profile_now() : 0;
+        ANativeWindow_unlockAndPost(s->surface);
+        o->canvas.px = nullptr;
+        if (s->profile) {
+            const uint64_t ended = profile_now();
+            const auto* p = o->ui.impl;
+            __android_log_print(ANDROID_LOG_INFO,"aino-perf",
+                "frame=%llu size=%dx%d full=%d total_us=%llu lock_us=%llu ui_us=%llu copy_us=%llu post_us=%llu image_us=%llu blur_us=%llu fill_us=%llu text_us=%llu shadow_us=%llu need=%d repaint=%d anim=%d timer=%d inset=%d/%d inset_anim=%d",
+                (unsigned long long)++s->profile_frame,o->canvas.w,o->canvas.h,int(profile_content),
+                (unsigned long long)(ended-profile_start),(unsigned long long)profile_lock,
+                (unsigned long long)profile_ui,(unsigned long long)profile_copy,(unsigned long long)(ended-post_started),
+                (unsigned long long)p->pf_image_us,(unsigned long long)p->pf_blur_us,
+                (unsigned long long)p->pf_fill_us,(unsigned long long)p->pf_text_us,(unsigned long long)p->pf_shadow_us,
+                int(o->need_frame),int(o->self_repaint),int(o->ui.animating()),p->repaint_timeout_ms(),
+                s->ime_inset,s->ime_inset_target,int(s->ime_anim_pending));
+        }
+    });
+
+    // 只有纯键盘平移才复用内容；控件动画和定时重绘仍完整调用应用。
+    // 按实际锁定缓冲的尺寸判断，防止 surface 重建后拷贝旧尺寸内容。
+    const bool content_render = !inset_frame || s->content_render_next || o->self_repaint
+        || o->ui.animating() || o->ui.impl->repaint_timeout_ms() == 0
+        || s->frame_width != o->canvas.w
+        || s->frame_content.size() != size_t(o->canvas.h) * size_t(o->canvas.stride);
+    s->content_render_next = false;
+    profile_content = content_render;
+    s->inset_pending = false;
+
+    const size_t bytes = size_t(o->canvas.stride);
+    uint8_t* base = o->canvas.px;
+    if (content_render) {
+        detail::android_feed_input(s);
+        // Release still participates in click hit-testing. One subsequent content
+        // frame clears touch hover even for passive, non-animated hover visuals.
+        const bool clear_touch_hover = o->ui.impl->input.released[0] && !o->ui.impl->input.down[0];
+        o->need_frame = false;
+        detail::ScopeExit frame_cleanup([o] {
+            if (o->ui.impl->frame_open) { o->ui.impl->abort_frame(); o->need_frame = true; }
+        });
+        Ui& ui = o->ui;
+        // 始终绘制**完整窗口**：键盘盖住下半屏，但绘制不能缺 —— 平移露出
+        // 的区域才有内容。跟随键盘的平滑上移由帧末平移实现。
+        const uint64_t ui_started = s->profile ? profile_now() : 0;
+        ui.begin_frame(float(o->canvas.w) / o->scale, float(o->canvas.h) / o->scale, dt, o->scale);
+        if (o->frame_cb_ptr) o->frame_cb_ptr();
+        ui.end_frame();
+        if (clear_touch_hover) {
+            s->content_render_next = true;
+            o->need_frame = true;
+        }
+        if (s->profile) profile_ui = profile_now()-ui_started;
+        // 帧末软键盘对账（只在内容帧做）：本帧 ime_pos 没触发 = 输入框失焦
+        // → 收键盘。快速动画帧不绘制 UI、ime_owner 恒为 false，若在这里
+        // 对账会把刚弹出的键盘立刻收掉（弹收打架，实测就是这样）。
+        if (!ui.impl->ime_owner && s->ime_shown) {
+            android_ime_show(s, false);
+            s->ime_shown = false;
+            s->ime_caret_bottom = 0.0f;
+        }
+        s->ime_focus_gained = ui.impl->ime_owner && !s->ime_prev_owner;
+        s->ime_prev_owner = ui.impl->ime_owner;
+        // 仅在下一帧仍需平移时保存原图。键盘静止期间的打字和光标闪烁无需整帧复制。
+        if (s->ime_anim_pending) {
+            const uint64_t copy_started = s->profile ? profile_now() : 0;
+            s->frame_content.resize(size_t(o->canvas.h) * bytes);
+            std::memcpy(s->frame_content.data(), base, s->frame_content.size());
+            s->frame_width = o->canvas.w;
+            if (s->profile) profile_copy = profile_now() - copy_started;
+        }
+    } else {
+        o->need_frame = false;
+    }
+
+    // 呈现平移：聚焦输入框被键盘沿挡住时整幅内容上移露出光标盒；失焦收键盘
+    // 时随动画退回。触摸坐标在 feed_input 里同步 +ime_pan。
+    const int keyboard_top = o->canvas.h - s->ime_inset;
+    int pan = 0;
+    if (o->ui.impl->ime_owner && s->ime_caret_bottom > 0.0f) {
+        const int margin = int(16.0f * o->scale);
+        // 平移的**目的**是露出被键盘沿挡住的光标盒：只有真正越过键盘沿
+        // 才平移（margin 只进平移量、不进触发条件 —— 底边在键盘沿上方的
+        // 输入框一个像素都不动）。平移后底边留在键盘沿上方 margin 处。
+        if (int(s->ime_caret_bottom) > keyboard_top) {
+            pan = int(s->ime_caret_bottom) + margin - keyboard_top;
+            pan = std::min(pan, std::max(0, int(s->ime_caret_top)));   // 不平移过头
+            pan = std::min(pan, s->ime_inset);   // 上移量 ≤ 键盘高度，露出区必被键盘盖住
+        }
+    } else if (!o->ui.impl->ime_owner && s->ime_inset > 0) {
+        pan = std::min(s->ime_pan, s->ime_inset);   // 失焦收键盘：跟随动画退回
+    }
+    pan = std::min(pan, o->canvas.h);
+    s->ime_pan = pan;
+    // 复用时直接从原图中取平移后的行，避免先复制整帧再原地搬移。
+    const size_t visible_bytes = size_t(o->canvas.h - pan) * bytes;
+    const size_t offset = size_t(pan) * bytes;
+    if (!content_render || pan > 0) {
+        const uint64_t copy_started = s->profile ? profile_now() : 0;
+        if (content_render) std::memmove(base, base + offset, visible_bytes);
+        else std::memcpy(base, s->frame_content.data() + offset, visible_bytes);
+        if (s->profile) profile_copy += profile_now() - copy_started;
+    }
+    if (!s->ime_anim_pending && !s->frame_content.empty()) s->release_frame();
+    if (pan > 0) {
+        // 底部露出的条带清成页面底色（该区域此刻正被键盘盖住，仅为严谨）
+        const auto& bg = o->ui.impl->clear_used ? o->ui.impl->clear_color : o->ui.theme().window_bg;
+        uint8_t row[4] = {};
+        row[detail::CH_R] = bg.r; row[detail::CH_G] = bg.g;
+        row[detail::CH_B] = bg.b; row[detail::CH_A] = 255;
+        for (int y = std::max(0, o->canvas.h - pan); y < o->canvas.h; ++y) {
+            uint8_t* p = base + size_t(y) * bytes;
+            for (int x = 0; x < o->canvas.w; ++x)
+                std::memcpy(p + size_t(x) * 4u, row, 4);
+        }
+    }
+    if (s->ime_anim_pending) o->need_frame = true;
+}
+
+void Window::set_title(const std::string&) {
+    // 标题由系统（任务栏 / 最近任务）管理
+}
+void Window::set_size(int, int) {
+    // 尺寸由系统与用户手势决定
+}
+
+bool Window::try_set_clipboard(const std::string&) {
+    return false;   // v1：剪贴板需要 JNI，见 docs/design/16-android-port.md P3
+}
+std::string Window::clipboard() const {
+    return {};      // request_clipboard 的共享实现会经此交付空串
+}
+
+// -----------------------------------------------------------------------------
+//  入口胶水：把 android_main 的控制流接到这里
+// -----------------------------------------------------------------------------
+// 用法（见 android/mobile_gallery.cpp）：
+//     void demo_main(AndroidApp* app);   // 内部构造 Window 并 run()
+//     AINO_ANDROID_MAIN(demo_main);
+namespace detail {
+// -----------------------------------------------------------------------------
+//  最小 NativeActivity 胶水
+//
+//  NDK 的 native_app_glue（sources/android/native_app_glue）要**编进应用**，
+//  与"只分发 aino.hpp"的约定冲突。这里自带一份最小实现：
+//
+//    - 框架的回调都在**主线程**，而窗口在 ANativeActivity_onCreate 返回之后
+//      才创建 —— 那里同步等窗口会死锁。所以应用跑在自己的线程上（与 glue
+//      同思路，只保留必要的一半）：主线程回调只改状态并 signal，应用线程
+//      醒来后派发命令、跑用户代码。
+//    - 只保留 aino 用到的能力：窗口创建/销毁/尺寸变化、输入队列、配置变化、
+//      前后台、内容矩形；saved-state / 内存回调等不实现。
+//
+//  字段名与 NDK 的 android_app 保持同名同义，便于对照与迁移。
+// -----------------------------------------------------------------------------
+
+// 主线程 → 应用线程的状态交接
+inline void android_signal(AndroidApp* app) {
+    if (!app) return;
+    app->commands.notify();
+}
+
+// 主线程在交接完成前持有系统资源；确认发生在应用线程停止使用旧资源之后。
+inline void android_set_window(ANativeActivity* activity, ANativeWindow* window) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    const uint64_t sequence = ++app->window_sequence;
+    app->pending_window = window;
+    app->window_pending = true;
+    android_signal(app);
+    while (app->thread_started && !app->thread_exited && app->window_applied < sequence)
+        pthread_cond_wait(&app->cond, &app->mutex);
+    pthread_mutex_unlock(&app->mutex);
+}
+
+inline void android_glue_window_created(ANativeActivity* activity, ANativeWindow* window) {
+    android_set_window(activity, window);
+}
+
+inline void android_glue_window_destroyed(ANativeActivity* activity, ANativeWindow* window) {
+    android_set_window(activity, nullptr);
+}
+
+inline void android_glue_window_resized(ANativeActivity* activity, ANativeWindow* window) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    app->pending_window = window;
+    app->window_pending = true;
+    pthread_mutex_unlock(&app->mutex);
+    android_signal(app);
+}
+
+inline void android_glue_content_rect(ANativeActivity* activity, const ARect* rect) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    app->pending_rect = *rect;
+    app->rect_pending = true;
+    pthread_mutex_unlock(&app->mutex);
+    android_signal(app);
+}
+
+inline void android_glue_config_changed(ANativeActivity* activity) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    app->config_changed = true;
+    pthread_mutex_unlock(&app->mutex);
+    android_signal(app);
+}
+
+inline void android_set_input(ANativeActivity* activity, AInputQueue* queue) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    const uint64_t sequence = ++app->input_sequence;
+    app->pending_input = queue;
+    app->input_pending = true;
+    android_signal(app);
+    while (app->thread_started && !app->thread_exited && app->input_applied < sequence)
+        pthread_cond_wait(&app->cond, &app->mutex);
+    pthread_mutex_unlock(&app->mutex);
+}
+
+inline void android_glue_input_created(ANativeActivity* activity, AInputQueue* queue) {
+    android_set_input(activity, queue);
+}
+
+inline void android_glue_input_destroyed(ANativeActivity* activity, AInputQueue* queue) {
+    android_set_input(activity, nullptr);
+}
+
+inline void android_glue_resume(ANativeActivity* activity) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    app->paused = false;
+    pthread_mutex_unlock(&app->mutex);
+    android_signal(app);
+}
+
+inline void android_glue_pause(ANativeActivity* activity) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    app->paused = true;
+    pthread_mutex_unlock(&app->mutex);
+    android_signal(app);
+}
+
+inline void android_glue_start(ANativeActivity* activity) {
+    android_signal(static_cast<AndroidApp*>(activity->instance));
+}
+inline void android_glue_stop(ANativeActivity* activity) {
+    android_signal(static_cast<AndroidApp*>(activity->instance));
+}
+
+inline void android_glue_destroy(ANativeActivity* activity) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    app->destroyRequested = true;
+    android_signal(app);
+    if (app->thread_started) pthread_join(app->thread, nullptr);
+    if (app->config) AConfiguration_delete(app->config);
+    activity->instance = nullptr;
+    delete app;
+}
+
+inline void android_glue_focus(ANativeActivity* activity, int focused) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    app->focused = focused != 0;
+    pthread_mutex_unlock(&app->mutex);
+    android_signal(app);
+}
+
+inline void android_glue_low_memory(ANativeActivity* activity) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    app->low_memory = true;
+    pthread_mutex_unlock(&app->mutex);
+    android_signal(app);
+}
+
+inline void android_glue_redraw(ANativeActivity* activity, ANativeWindow* window) {
+    auto* app = static_cast<AndroidApp*>(activity->instance);
+    if (!app) return;
+    pthread_mutex_lock(&app->mutex);
+    app->redrawNeeded = true;
+    pthread_mutex_unlock(&app->mutex);
+    android_signal(app);
+}
+
+// 把主线程交接过来的状态翻译成 aino 命令（应用线程调用）
+inline bool android_dispatch_pending(AndroidApp* app) {
+    app->commands.consume();
+    bool have_window = false, have_input = false, have_rect = false;
+    bool config_changed = false, low_memory = false, paused = false, focused = false;
+    bool redraw = false;
+    uint64_t window_sequence = 0, input_sequence = 0;
+    ANativeWindow* window = nullptr;
+    AInputQueue* input = nullptr;
+    ARect rect{};
+    pthread_mutex_lock(&app->mutex);
+    have_window = app->window_pending;
+    have_input = app->input_pending;
+    have_rect = app->rect_pending;
+    config_changed = app->config_changed;
+    low_memory = app->low_memory;
+    paused = app->paused;
+    focused = app->focused;
+    redraw = app->redrawNeeded;
+    window_sequence = app->window_sequence;
+    input_sequence = app->input_sequence;
+    window = app->pending_window;
+    input = app->pending_input;
+    rect = app->pending_rect;
+    app->window_pending = app->input_pending = app->rect_pending = false;
+    app->config_changed = app->low_memory = false;
+    app->redrawNeeded = false;
+    pthread_mutex_unlock(&app->mutex);
+    const bool handled = have_window || have_input || have_rect || config_changed || low_memory
+        || redraw || paused != app->activity_paused || focused != app->activity_focused
+        || (app->destroyRequested && !app->destroy_dispatched);
+
+    // 输入队列换绑要在应用线程做
+    if (have_input) {
+        if (app->inputQueue) AInputQueue_detachLooper(app->inputQueue);
+        app->inputQueue = input;
+        if (input) AInputQueue_attachLooper(input, app->looper, 1, android_input_cb, app);
+        if (app->onAppCmd) app->onAppCmd(app, AINO_APP_CMD_INPUT_CHANGED);
+    }
+    if (have_window) {
+        app->window = window;
+        if (app->onAppCmd)
+            app->onAppCmd(app, window ? AINO_APP_CMD_INIT_WINDOW : AINO_APP_CMD_TERM_WINDOW);
+    }
+    if (have_rect) {
+        app->contentRect = rect;
+        if (app->onAppCmd) app->onAppCmd(app, AINO_APP_CMD_CONTENT_RECT_CHANGED);
+    }
+    if (config_changed) {
+        if (app->config && app->activity && app->activity->assetManager)
+            AConfiguration_fromAssetManager(app->config, app->activity->assetManager);
+        if (app->onAppCmd) app->onAppCmd(app, AINO_APP_CMD_CONFIG_CHANGED);
+    }
+    if (low_memory && app->onAppCmd) app->onAppCmd(app, AINO_APP_CMD_LOW_MEMORY);
+    if (paused != app->activity_paused && app->onAppCmd)
+        app->onAppCmd(app, paused ? AINO_APP_CMD_PAUSE : AINO_APP_CMD_RESUME);
+    app->activity_paused = paused;
+    if (focused != app->activity_focused && app->onAppCmd)
+        app->onAppCmd(app, focused ? AINO_APP_CMD_GAINED_FOCUS : AINO_APP_CMD_LOST_FOCUS);
+    app->activity_focused = focused;
+    if (redraw && app->onAppCmd) app->onAppCmd(app, AINO_APP_CMD_WINDOW_RESIZED);
+    if (app->destroyRequested && !app->destroy_dispatched) {
+        app->destroy_dispatched = true;
+        if (app->onAppCmd) app->onAppCmd(app, AINO_APP_CMD_DESTROY);
+    }
+    // 资源交换、脱离 looper 与后端收尾已经结束，主线程现在可以返回回调。
+    pthread_mutex_lock(&app->mutex);
+    if (have_window) app->window_applied = window_sequence;
+    if (have_input) app->input_applied = input_sequence;
+    pthread_cond_broadcast(&app->cond);
+    pthread_mutex_unlock(&app->mutex);
+    return handled;
+}
+
+// 用户入口（由 AINO_ANDROID_MAIN 宏定义）：C 链接名
+extern "C" void android_main(AndroidApp* app);
+
+// 应用入口：等窗口就绪后调用 body。
+// body 在**应用线程**上执行（aino 的 UI 线程 = 应用线程）。
+inline void android_run(AndroidApp* app, const std::function<void(AndroidApp*)>& body) {
+    while (!app->destroyRequested && !app->window) android_pump(app, -1);
+    if (!app->destroyRequested && app->window) body(app);
+}
+
+// 应用线程：等窗口就绪 → 派发生命周期命令 → 跑用户代码
+inline void* android_thread_entry(void* param) {
+    AndroidApp* app = static_cast<AndroidApp*>(param);
+    android_app_ref() = app;
+    ScopeExit cleanup([app] {
+        if (app->inputQueue) AInputQueue_detachLooper(app->inputQueue);
+        if (app->looper) ALooper_removeFd(app->looper, app->commands.read_descriptor());
+        if (app->jni_attached) app->activity->vm->DetachCurrentThread();
+        android_app_ref() = nullptr;
+        pthread_mutex_lock(&app->mutex);
+        app->thread_exited = true;
+        pthread_cond_broadcast(&app->cond);
+        pthread_mutex_unlock(&app->mutex);
+    });
+    app->looper = ALooper_prepare(ALOOPER_PREPARE_ALLOW_NON_CALLBACKS);
+    if (!app->looper || !app->commands.valid()
+        || ALooper_addFd(app->looper, app->commands.read_descriptor(), ALOOPER_POLL_CALLBACK,
+                         ALOOPER_EVENT_INPUT, android_command_cb, app) <= 0) {
+        android_diag("生命周期信号注册失败：应用无法启动");
+        ANativeActivity_finish(app->activity);
+        return nullptr;
+    }
+    try {
+        android_main(app);
+    } catch (...) {
+        android_diag("应用入口抛出异常，结束 Activity");
+    }
+    // 用户主动关闭 Window 后仍要接收系统资源收回通知；onDestroy 等待 join，
+    // 保证 Activity、配置与 Java VM 引用在线程清理结束前始终有效。
+    if (!app->destroyRequested) ANativeActivity_finish(app->activity);
+    while (!app->destroyRequested) android_pump(app, -1);
+    return nullptr;
+}
+
+// NativeActivity 入口：框架用 dlsym 在应用的 .so 里找
+// "ANativeActivity_onCreate"，找到就回调它 —— 符号必须导出。
+extern "C" JNIEXPORT void JNICALL
+ANativeActivity_onCreate(ANativeActivity* activity, void* savedState, size_t savedStateSize) {
+    (void)savedState;
+    (void)savedStateSize;
+    auto* app = new AndroidApp();
+    activity->instance = app;
+    app->activity = activity;
+    app->config = AConfiguration_new();
+    // 配置必须从 AssetManager 取：AConfiguration_new() 是**空**配置，density
+    // 为 0 → 缩放退回 1.0（UI 变得很小）。NDK glue 也是这么填的。
+    if (app->config && activity->assetManager)
+        AConfiguration_fromAssetManager(app->config, activity->assetManager);
+
+    activity->callbacks->onStart = android_glue_start;
+    activity->callbacks->onResume = android_glue_resume;
+    activity->callbacks->onPause = android_glue_pause;
+    activity->callbacks->onStop = android_glue_stop;
+    activity->callbacks->onDestroy = android_glue_destroy;
+    activity->callbacks->onWindowFocusChanged = android_glue_focus;
+    activity->callbacks->onNativeWindowCreated = android_glue_window_created;
+    activity->callbacks->onNativeWindowDestroyed = android_glue_window_destroyed;
+    activity->callbacks->onNativeWindowResized = android_glue_window_resized;
+    activity->callbacks->onNativeWindowRedrawNeeded = android_glue_redraw;
+    activity->callbacks->onContentRectChanged = android_glue_content_rect;
+    activity->callbacks->onConfigurationChanged = android_glue_config_changed;
+    activity->callbacks->onInputQueueCreated = android_glue_input_created;
+    activity->callbacks->onInputQueueDestroyed = android_glue_input_destroyed;
+    activity->callbacks->onLowMemory = android_glue_low_memory;
+
+    // 应用跑在自己的线程上：主线程必须尽快返回，框架才能继续派发窗口
+    // 创建、输入队列等回调（否则死锁）。
+    app->thread_started = pthread_create(&app->thread, nullptr, android_thread_entry, app) == 0;
+    if (!app->thread_started) {
+        android_diag("pthread_create 失败：应用无法启动");
+        ANativeActivity_finish(activity);
+    }
+}
+
+} // namespace detail
+
+/** @brief 把 `void fn(AndroidApp*)` 挂成 NativeActivity 入口。
+ *  入口符号名固定为 android_main —— NativeActivity 的库名由 manifest 的
+ *  android.app.lib_name 决定，应用把 .so 命名为 main 即可；
+ *  ANativeActivity_onCreate（见上）会调用它。 */
+#define AINO_ANDROID_MAIN(fn) \
+    extern "C" JNIEXPORT void android_main(struct aino::detail::AndroidApp* app) { \
+        aino::detail::android_run(app, fn); \
+    }
+
+#endif // AINO_PLATFORM_ANDROID
+
 void Window::set_frame_callback(std::function<void(Ui&)> frame) {
     auto& windows = detail::scheduled_windows();
     if (frame) {
@@ -22672,12 +24672,23 @@ void Window::run(const std::function<void(Ui&)>& frame) {
 #ifdef AINO_PLATFORM_WAYLAND
             if (!detail::wayland_can_render(static_cast<detail::WaylandState*>(o->native))) continue;
 #endif
+#ifdef AINO_PLATFORM_ANDROID
+            // surface 被系统收回 / 应用暂停时不能出帧；need_frame 保持到重新挂载。
+            {   auto* state = static_cast<detail::AndroidState*>(o->native);
+                if (!state || !state->surface || state->paused) continue; }
+#endif
             const auto now = Clock::now();
             if ((o->need_frame || o->ui.animating() || o->ui.impl->repaint_timeout_ms() == 0)
                 && now >= o->next_frame_at) {
                 const auto budget_us = (o->move_only && !o->ui.impl->active)
                                            ? std::max(o->anim_budget_us, o->move_budget_us)
                                            : o->anim_budget_us;
+#ifdef AINO_PLATFORM_ANDROID
+                // Android 的键盘平移复用判断仍需知道上帧是否有控件申请续帧。
+                auto* android_state = static_cast<detail::AndroidState*>(o->native);
+                if (o->self_repaint || o->ui.animating() || o->ui.impl->repaint_timeout_ms() == 0)
+                    android_state->content_render_next = true;
+#endif
                 o->self_repaint = false;
                 window->render();
 #ifdef AINO_PLATFORM_WINDOWS
@@ -22716,6 +24727,10 @@ void Window::run(const std::function<void(Ui&)>& frame) {
 #endif
 #ifdef AINO_PLATFORM_WAYLAND
             if (!detail::wayland_can_render(static_cast<detail::WaylandState*>(o->native))) continue;
+#endif
+#ifdef AINO_PLATFORM_ANDROID
+            {   auto* state = static_cast<detail::AndroidState*>(o->native);
+                if (!state || !state->surface || state->paused) continue; }
 #endif
             const int until_frame = int(std::max<int64_t>(0,
                 std::chrono::ceil<std::chrono::milliseconds>(o->next_frame_at - Clock::now()).count()));
@@ -22762,6 +24777,10 @@ void Window::run(const std::function<void(Ui&)>& frame) {
         ::poll(descriptors.data(), descriptors.size(), timeout);
 #elif defined(AINO_PLATFORM_MACOS)
         CFRunLoopRunInMode(kCFRunLoopDefaultMode, timeout < 0 ? 1e9 : double(timeout) / 1000.0, true);
+#elif defined(AINO_PLATFORM_ANDROID)
+        // 在 glue 的 ALooper 上带超时阻塞：cmd / input / wake pipe 三个源任意就绪
+        // 都会返回。事件本体由下一轮 poll() 处理，这里只负责"醒来"。
+        detail::android_pump(static_cast<detail::AndroidState*>(impl->native)->app, timeout);
 #endif
     }
 }
@@ -23199,6 +25218,223 @@ inline SystemIconMask load_system_icon(SystemIcon icon, int size) {
             CGContextRelease(context);
         } else mask = SystemIconMask{};
     }
+#elif defined(AINO_PLATFORM_ANDROID)
+    // Android 没有 SF Symbols / Segoe Fluent Icons，也没有可靠的符号字体，
+    // 常用符号用平台无关图元在临时画布上自绘成 alpha 掩膜（24 单位设计网格）。
+    // 未实现的条目返回空掩膜 —— Ui::system_icon 画不出就跳过，不占布局。
+    static const int kCount = int(SystemIcon::Count);
+    if (size <= 0 || size > 512 || int(icon) >= kCount) return mask;
+    const int side = size;
+    std::vector<uint8_t> buffer(size_t(side) * size_t(side) * 4u, 0);
+    Canvas cv;
+    cv.px = buffer.data();
+    cv.w = cv.h = side;
+    cv.stride = side * 4;
+    const Color white(255, 255, 255, 255);
+    const float u = float(side) / 24.0f;
+    auto line = [&](float x0, float y0, float x1, float y1, float w = 2.0f) {
+        raster_line(cv, x0 * u, y0 * u, x1 * u, y1 * u, white, w * u);
+    };
+    auto dot = [&](float x, float y, float r) { raster_circle(cv, x * u, y * u, r * u, white); };
+    auto ring = [&](float x, float y, float r, float w = 2.0f) {
+        raster_arc(cv, x * u, y * u, r * u, w * u, white, 0.0f, float(M_PI) * 2.0f, 0.0f);
+    };
+    auto poly = [&](std::initializer_list<Vec2> pts) {
+        std::vector<Vec2> scaled;
+        scaled.reserve(pts.size());
+        for (const Vec2& p : pts) scaled.push_back(Vec2(p.x * u, p.y * u));
+        raster_poly(cv, scaled, white);
+    };
+    switch (icon) {
+        case SystemIcon::ChevronDown: line(6.5f, 9.5f, 12.0f, 15.0f); line(12.0f, 15.0f, 17.5f, 9.5f); break;
+        case SystemIcon::ChevronUp:   line(6.5f, 14.5f, 12.0f, 9.0f);  line(12.0f, 9.0f, 17.5f, 14.5f); break;
+        case SystemIcon::Prev:        line(14.5f, 6.5f, 9.0f, 12.0f);  line(9.0f, 12.0f, 14.5f, 17.5f); break;
+        case SystemIcon::Next:        line(9.5f, 6.5f, 15.0f, 12.0f);  line(15.0f, 12.0f, 9.5f, 17.5f); break;
+        case SystemIcon::Close:       line(7, 7, 17, 17); line(17, 7, 7, 17); break;
+        case SystemIcon::Plus:        line(12, 6, 12, 18); line(6, 12, 18, 12); break;
+        case SystemIcon::Minus:       line(6, 12, 18, 12); break;
+        case SystemIcon::Check:       line(6, 12.5f, 10.5f, 17.0f); line(10.5f, 17.0f, 18.0f, 8.0f); break;
+        case SystemIcon::More:        dot(5.5f, 12, 1.6f); dot(12, 12, 1.6f); dot(18.5f, 12, 1.6f); break;
+        case SystemIcon::Search:      ring(11, 11, 6.0f); line(15.4f, 15.4f, 19.5f, 19.5f, 2.4f); break;
+        case SystemIcon::Eye:         // 眼睛：上下睑两段弧拼出杏仁形 + 瞳孔
+            raster_arc(cv, 12 * u, 15.0f * u, 8.0f * u, 1.8f * u, white,
+                       -float(M_PI) * 0.88f, float(M_PI) * 0.76f, 0.0f);
+            raster_arc(cv, 12 * u, 9.0f * u, 8.0f * u, 1.8f * u, white,
+                       float(M_PI) * 0.12f, float(M_PI) * 0.76f, 0.0f);
+            dot(12, 12, 2.6f);
+            break;
+        case SystemIcon::Moon:
+            raster_crescent(cv, 12 * u, 12 * u, 7.5f * u, 16.5f * u, 9.5f * u, 6.5f * u, white);
+            break;
+        case SystemIcon::Sun:
+            ring(12, 12, 4.2f);
+            for (int i = 0; i < 8; ++i) {
+                const float a = float(i) * float(M_PI) / 4.0f;
+                const float c = std::cos(a), s = std::sin(a);
+                line(12 + 6.4f * c, 12 + 6.4f * s, 12 + 9.0f * c, 12 + 9.0f * s, 1.8f);
+            }
+            break;
+        case SystemIcon::Play:        poly({Vec2(9, 6.5f), Vec2(18.5f, 12), Vec2(9, 17.5f)}); break;
+        case SystemIcon::Pause:
+            raster_rrect(cv, Rect(7.5f * u, 7 * u, 3.0f * u, 10.0f * u), white, 1.0f * u);
+            raster_rrect(cv, Rect(13.5f * u, 7 * u, 3.0f * u, 10.0f * u), white, 1.0f * u);
+            break;
+        case SystemIcon::PreviousTrack:
+            poly({Vec2(16.5f, 6.5f), Vec2(8.0f, 12), Vec2(16.5f, 17.5f)});
+            raster_rrect(cv, Rect(5.5f * u, 6.5f * u, 2.0f * u, 11.0f * u), white, 0.8f * u);
+            break;
+        case SystemIcon::NextTrack:
+            poly({Vec2(7.5f, 6.5f), Vec2(16.0f, 12), Vec2(7.5f, 17.5f)});
+            raster_rrect(cv, Rect(16.5f * u, 6.5f * u, 2.0f * u, 11.0f * u), white, 0.8f * u);
+            break;
+        case SystemIcon::List:
+            for (int i = 0; i < 3; ++i) {
+                dot(5.5f, 7.5f + 4.5f * i, 1.4f);
+                line(9.5f, 7.5f + 4.5f * i, 19.0f, 7.5f + 4.5f * i, 1.8f);
+            }
+            break;
+        case SystemIcon::Info:
+            ring(12, 12, 8.0f);
+            raster_rrect(cv, Rect(11.0f * u, 11.0f * u, 2.0f * u, 6.0f * u), white, 1.0f * u);
+            dot(12, 8.0f, 1.2f);
+            break;
+        case SystemIcon::Upload:    // 托盘 + 向上箭头（描边风格，与 chevron 一致）
+            line(7.5f, 9.8f, 12.0f, 5.0f);
+            line(12.0f, 5.0f, 16.5f, 9.8f);
+            line(12, 5.2f, 12, 16.4f);
+            line(5.5f, 19.0f, 18.5f, 19.0f, 2.0f);
+            break;
+        case SystemIcon::Download:  // 托盘 + 向下箭头
+            line(7.5f, 10.2f, 12.0f, 15.0f);
+            line(12.0f, 15.0f, 16.5f, 10.2f);
+            line(12, 5.0f, 12, 15.0f);
+            line(5.5f, 19.0f, 18.5f, 19.0f, 2.0f);
+            break;
+        case SystemIcon::Network:   // Wi-Fi：圆点在收拢点，三层弧向上展开
+            raster_arc(cv, 12 * u, 16.5f * u, 3.2f * u, 1.9f * u, white,
+                       -float(M_PI) * 0.76f, float(M_PI) * 0.52f, 0.0f);
+            raster_arc(cv, 12 * u, 16.5f * u, 6.6f * u, 1.9f * u, white,
+                       -float(M_PI) * 0.76f, float(M_PI) * 0.52f, 0.0f);
+            raster_arc(cv, 12 * u, 16.5f * u, 10.0f * u, 1.9f * u, white,
+                       -float(M_PI) * 0.76f, float(M_PI) * 0.52f, 0.0f);
+            dot(12, 16.5f, 1.7f);
+            break;
+        case SystemIcon::Bell:      // 铃铛：穹顶弧 + 裙边 + 底缘 + 铃舌
+            raster_arc(cv, 12 * u, 14.0f * u, 6.0f * u, 2.0f * u, white, float(M_PI), float(M_PI), 0.0f);
+            line(6.0f, 14.0f, 6.0f, 16.2f);
+            line(18.0f, 14.0f, 18.0f, 16.2f);
+            line(5.2f, 16.6f, 18.8f, 16.6f);
+            dot(12, 19.2f, 1.5f);
+            break;
+        case SystemIcon::Timer:     // 秒表：表盘 + 指针 + 顶部按钮柄
+            ring(12, 13.6f, 6.2f);
+            line(12, 13.6f, 12, 9.8f);
+            line(12, 13.6f, 14.8f, 13.6f);
+            line(12, 4.6f, 12, 6.6f, 1.8f);
+            line(9.8f, 4.6f, 14.2f, 4.6f, 1.8f);
+            break;
+        case SystemIcon::Settings:  // 齿轮：厚圆环 + 八齿
+            ring(12, 12, 4.0f, 2.6f);
+            for (int i = 0; i < 8; ++i) {
+                const float a = float(i) * float(M_PI) / 4.0f;
+                const float c = std::cos(a), s = std::sin(a);
+                line(12 + 4.9f * c, 12 + 4.9f * s, 12 + 7.6f * c, 12 + 7.6f * s, 2.8f);
+            }
+            break;
+        case SystemIcon::Calendar:
+            raster_rrect_stroke(cv, Rect(4.5f * u, 6 * u, 15 * u, 13.5f * u), white, 2.0f * u, 1.6f * u);
+            line(4.5f, 10.2f, 19.5f, 10.2f, 1.6f);
+            line(8.2f, 4.2f, 8.2f, 7.4f, 1.8f);
+            line(15.8f, 4.2f, 15.8f, 7.4f, 1.8f);
+            break;
+        case SystemIcon::Edit: {    // 铅笔：连续四边形笔杆 + 三角笔尖（共享边无接缝）
+            poly({Vec2(16.9f, 2.1f), Vec2(19.7f, 4.9f), Vec2(8.9f, 15.6f), Vec2(6.2f, 12.8f)});
+            poly({Vec2(6.2f, 12.8f), Vec2(8.9f, 15.6f), Vec2(4.4f, 17.6f)});
+            break;
+        }
+        case SystemIcon::Text:      // "A" 字形
+            line(12, 5.5f, 6.5f, 18.5f, 2.0f);
+            line(12, 5.5f, 17.5f, 18.5f, 2.0f);
+            line(8.4f, 14.0f, 15.6f, 14.0f, 2.0f);
+            break;
+        case SystemIcon::People:    // 人形：头 + 肩弧
+            ring(12, 9.0f, 3.0f);
+            raster_arc(cv, 12 * u, 19.5f * u, 6.0f * u, 2.0f * u, white, float(M_PI) * 1.05f, float(M_PI) * 0.9f, 0.0f);
+            break;
+        case SystemIcon::Image:
+            raster_rrect_stroke(cv, Rect(4.5f * u, 5.5f * u, 15 * u, 13 * u), white, 1.5f * u, 1.6f * u);
+            dot(9.0f, 9.5f, 1.5f);
+            poly({Vec2(6.0f, 16.5f), Vec2(11.0f, 11.5f), Vec2(14.0f, 14.5f), Vec2(16.5f, 12.0f), Vec2(18.5f, 16.5f)});
+            break;
+        case SystemIcon::Card:
+            raster_rrect_stroke(cv, Rect(4.5f * u, 5.5f * u, 15 * u, 13 * u), white, 1.5f * u, 1.6f * u);
+            line(7.0f, 10.0f, 17.0f, 10.0f, 1.6f);
+            line(7.0f, 13.5f, 14.0f, 13.5f, 1.6f);
+            break;
+        case SystemIcon::Toggle:
+            raster_rrect_stroke(cv, Rect(4.5f * u, 7.5f * u, 15 * u, 9 * u), white, 4.5f * u, 1.8f * u);
+            dot(15.5f, 12, 2.2f);
+            break;
+        case SystemIcon::Copy:
+            raster_rrect_stroke(cv, Rect(8.5f * u, 8.5f * u, 11 * u, 11 * u), white, 2.0f * u, 1.6f * u);
+            line(6.5f, 6.5f, 15.5f, 6.5f, 1.6f);
+            line(6.5f, 6.5f, 6.5f, 15.5f, 1.6f);
+            break;
+        case SystemIcon::Folder:    // 文件夹：顶部标签 + 简洁折线外框
+            line(4.5f, 6.5f, 9.6f, 6.5f, 1.8f);
+            line(9.6f, 6.5f, 11.4f, 8.6f, 1.8f);
+            line(11.4f, 8.6f, 19.5f, 8.6f, 1.8f);
+            line(19.5f, 8.6f, 19.5f, 17.8f, 1.8f);
+            line(19.5f, 17.8f, 4.5f, 17.8f, 1.8f);
+            line(4.5f, 17.8f, 4.5f, 6.5f, 1.8f);
+            break;
+        case SystemIcon::Star: {    // 五角星描边（与 Windows 0xE734 / SF Symbols star 视觉一致）
+            float vx[10], vy[10];
+            for (int i = 0; i < 10; ++i) {
+                const float a = -float(M_PI) * 0.5f + float(i) * float(M_PI) / 5.0f;
+                const float r = (i & 1) ? 3.5f : 8.1f;
+                vx[i] = 12.0f + r * std::cos(a);
+                vy[i] = 12.3f + r * std::sin(a);
+            }
+            for (int i = 0; i < 10; ++i) line(vx[i], vy[i], vx[(i + 1) % 10], vy[(i + 1) % 10], 1.7f);
+            break;
+        }
+        case SystemIcon::Chart:     // 柱状榜单：三根递增圆角柱 + 基准线
+            raster_rrect(cv, Rect(5.2f * u, 12.8f * u, 3.0f * u, 5.7f * u), white, 1.0f * u);
+            raster_rrect(cv, Rect(10.5f * u, 8.8f * u, 3.0f * u, 9.7f * u), white, 1.0f * u);
+            raster_rrect(cv, Rect(15.8f * u, 5.5f * u, 3.0f * u, 13.0f * u), white, 1.0f * u);
+            line(4.2f, 18.8f, 19.8f, 18.8f, 1.6f);
+            break;
+        case SystemIcon::Trash:     // 垃圾桶：盖 + 提手 + 桶身 + 竖纹
+            line(5.2f, 7.2f, 18.8f, 7.2f, 1.8f);
+            line(9.5f, 4.8f, 14.5f, 4.8f, 1.8f);
+            line(9.5f, 4.8f, 9.5f, 7.2f, 1.6f);
+            line(14.5f, 4.8f, 14.5f, 7.2f, 1.6f);
+            line(6.8f, 7.2f, 7.6f, 18.6f, 1.7f);
+            line(17.2f, 7.2f, 16.4f, 18.6f, 1.7f);
+            line(7.6f, 18.6f, 16.4f, 18.6f, 1.7f);
+            line(10.4f, 10.4f, 10.7f, 15.8f, 1.5f);
+            line(13.6f, 10.4f, 13.3f, 15.8f, 1.5f);
+            break;
+        case SystemIcon::Warning:   // 警告：三角框 + 感叹号
+            line(12.0f, 4.6f, 4.4f, 18.6f, 1.8f);
+            line(12.0f, 4.6f, 19.6f, 18.6f, 1.8f);
+            line(4.4f, 18.6f, 19.6f, 18.6f, 1.8f);
+            line(12.0f, 9.6f, 12.0f, 13.8f, 1.8f);
+            dot(12.0f, 16.3f, 1.1f);
+            break;
+        case SystemIcon::Loader:
+            raster_arc(cv, 12 * u, 12 * u, 7.4f * u, 2.0f * u, white, -float(M_PI) * 0.5f, float(M_PI) * 1.5f, 0.0f);
+            break;
+        default: return mask;
+    }
+    // 临时画布黑底白字：画过的地方 R = 覆盖度×255，直接当 8bit 掩膜搬走
+    mask.width = mask.height = side;
+    mask.alpha.resize(size_t(side) * size_t(side));
+    for (int y = 0; y < side; ++y)
+        for (int x = 0; x < side; ++x)
+            mask.alpha[size_t(y) * side + x] = buffer[(size_t(y) * side + x) * 4u + CH_R];
+    return mask;
 #elif defined(AINO_PLATFORM_UNIX)
     return x11_load_system_icon(icon, size);
 #else
@@ -23419,7 +25655,7 @@ int system_icon_worker_entry(int argc, char** argv) {
 bool Ui::system_icon(SystemIcon icon, const Rect& box, const Color& color) {
     if (impl->measure_on) { impl->measure_add(box); return true; }
     if (!impl->canvas || box.empty() || color.a == 0) return false;
-#if defined(AINO_PLATFORM_WINDOWS) || defined(AINO_PLATFORM_MACOS) || defined(AINO_PLATFORM_UNIX)
+#if defined(AINO_PLATFORM_WINDOWS) || defined(AINO_PLATFORM_MACOS) || defined(AINO_PLATFORM_UNIX) || defined(AINO_PLATFORM_ANDROID)
     const Rect physical = impl->xf_phys(box);
     const int size = std::max(1, int(std::floor(std::min(physical.w, physical.h))));
     const uint64_t key = uint64_t(icon) << 32 | uint32_t(size);
