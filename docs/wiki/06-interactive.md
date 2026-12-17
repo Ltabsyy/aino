@@ -510,7 +510,8 @@ bool textarea(std::string* value, const Rect& box, const Style& st = Style());
 - **只按 `\n` 换行，不做软换行**（这一条与 `label` + `wrap` 不同）
 - 超宽的行**横向裁掉**（不横向滚动）
 - `Enter` 插入 `\n`
-- 超出高度的内容**纵向滚动**（跟随光标）
+- 超出高度的内容**纵向滚动**（跟随光标），右侧同时提供与滚动区一致的 overlay
+  滚动条：悬停或滚动时出现，支持滚轮、拖动滑块、点击轨道，停手后淡出
 
 ```cpp
 ui.textarea(&note, col.next(92.0f), aino::Style().font(13.0f));

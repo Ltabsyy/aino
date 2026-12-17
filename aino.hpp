@@ -12735,9 +12735,20 @@ void Ui::image_well(const Rect& box, const Style& st) {
 }
 
 // -----------------------------------------------------------------------------
+namespace detail {
+// 滚动条绘制助手定义在本文件的滚动区一节；textarea 比它们更早定义，先留接口。
+bool textarea_scroll_interact(Ui::Impl* ui, uint64_t id, const Rect& box, float max_offset, float& offset);
+bool textarea_scroll_draw(Ui& ui, uint64_t id, const Rect& box, float max_offset, float& offset);
+inline Rect textarea_scroll_track(const Rect& box) {
+    return Rect(box.right() - 15.0f, box.y, 15.0f, box.h);
+}
+} // namespace detail
+
+// -----------------------------------------------------------------------------
 //  textarea —— 多行文本框
 //  与 input 共享同一套编辑状态（impl->caret / sel_anchor），差别只在"坐标 <-> 码点"
-//  的换算要过一层行号。'\n' 硬换行，不做软换行；超出视口时内部纵向滚动。
+//  的换算要过一层行号。'\n' 硬换行，不做软换行；超出视口时内部纵向滚动，
+//  并复用通用滚动区的 overlay 滚动条（滚轮、拖动滑块、点轨道）。
 // -----------------------------------------------------------------------------
 bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
     if (!value) return false;
@@ -12752,18 +12763,6 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
     const float pady = st.pad_y >= 0.0f ? st.pad_y : 8.0f;
     const float fs   = st.font_size > 0.0f ? st.font_size : th.font_size;
     const float lh   = std::max(line_height(fs), fs * 1.15f);
-
-    detail::Interact in = detail::interact(impl, id, box, enabled);
-    bool focused = detail::editor_focused(impl, id, enabled);
-    if (focused && impl->gate_blocked_here(box)) {   // 同上：焦点也要被挡住
-        detail::drop_focus(impl);
-        focused = false;
-    }
-    if (in.hovered || focused) set_cursor(Cursor::IBeam);
-
-    bool changed = false;
-    if (focused && impl->input.pressed[0] && !in.hovered) { detail::drop_focus(impl); focused = false; }
-    if (in.pressed) { detail::grab_focus(impl, id); focused = true; }
 
     // ---- 切行 + 每行码点数 + 行首 caret 偏移 ----
     // 三者都只由全文决定，所以一起缓存：光标闪烁期间每帧都要重画，而大文档
@@ -12885,6 +12884,31 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
         && std::fabs(impl->input.wheel) > 0.001f) {
         tscroll = impl->wheel_offset(id, tscroll, -impl->input.wheel * 40.0f, max_off);
     }
+    tscroll = detail::clampf(tscroll, 0.0f, max_off);
+
+    // textarea 的纵向滚动是内建的：偏移存在自己的 tscroll 里，不走通用 scroll()
+    // 的偏移槽。这里把手势先交给同一套 overlay 滚动条——命中轨道时由它占用本次
+    // 按下，后面的文本交互就不会再顺手挪光标或抢焦点。
+    // 顶底各让开圆角，避免滑块压到输入框的圆角描边。
+    const float scroll_inset = std::min(rad, box.h * 0.25f);
+    const Rect scroll_box(box.x, box.y + scroll_inset, box.w,
+                          std::max(1.0f, box.h - scroll_inset * 2.0f));
+    if (enabled && max_off > 0.0f)
+        detail::textarea_scroll_interact(impl, id, scroll_box, max_off, tscroll);
+
+    detail::Interact in = detail::interact(impl, id, box, enabled);
+    bool focused = detail::editor_focused(impl, id, enabled);
+    if (focused && impl->gate_blocked_here(box)) {   // 同上：焦点也要被挡住
+        detail::drop_focus(impl);
+        focused = false;
+    }
+    const bool over_scrollbar = enabled && max_off > 0.0f
+        && detail::textarea_scroll_track(scroll_box).contains(impl->input.mouse.x, impl->input.mouse.y);
+    if ((in.hovered || focused) && !over_scrollbar) set_cursor(Cursor::IBeam);
+
+    bool changed = false;
+    if (focused && impl->input.pressed[0] && !in.hovered) { detail::drop_focus(impl); focused = false; }
+    if (in.pressed) { detail::grab_focus(impl, id); focused = true; }
 
     if (focused) {
         if (impl->caret > n_cp) impl->caret = n_cp;
@@ -12900,7 +12924,7 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
                                                  impl->input.mouse.x - (box.x + padx), fs, 400);
             return utf8_snap_grapheme(*value, to_caret(ln, col));
         };
-        if (impl->input.pressed[0] && in.hovered) {
+        if (in.pressed) {
             impl->caret = caret_at_mouse();
             if (impl->input.click_count >= 3) {
                 impl->sel_anchor = 0;
@@ -13222,6 +13246,9 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
         }
     }
 
+    // 滚动条是 overlay：出现时给文字让出右侧槽位，长行不会画到滑块下面。
+    const float text_right_pad = enabled && max_off > 0.0f ? std::max(padx, 9.5f) : padx;
+
     // 占位符 25%（同 Text Field）
     const Color fg = show_ph ? th.label3 : (!st.fg.is_none() ? st.fg : th.label);
 
@@ -13252,7 +13279,8 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
                       th.tint.with_alpha(170), 0.0f);
             draw_text(after, Rect(bx + bw + comp_w, y, std::max(box.w, 1.0f), lh), fg, ts);
         } else if (text_line != "\r") {
-            draw_text(text_line, Rect(box.x + padx, y, std::max(box.w - padx * 2.0f, 1.0f), lh), fg, ts);
+            draw_text(text_line, Rect(box.x + padx, y,
+                                     std::max(box.w - padx - text_right_pad, 1.0f), lh), fg, ts);
         }
     }
 
@@ -13279,6 +13307,10 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
     pop_clip();
 
     if (record) record->last = record->ops.size();
+    if (enabled && max_off > 0.0f) {
+        if (detail::textarea_scroll_draw(*this, id, scroll_box, max_off, tscroll))
+            request_frame_in(1.0f / 60.0f);
+    }
     if (focused) detail::paint_focus_ring(*this, box, rad, th.focus_ring, true);
     if (record) record->after_ring = record->ops.size();
     return changed;
@@ -15822,10 +15854,11 @@ struct ScrollbarDraw {
     bool  need_frame = false;   // 淡出中途，需要下一帧继续推进
 };
 
-inline ScrollbarDraw scrollbar_draw(Ui& ui, uint64_t id, const Rect& box, float max_offset) {
+inline ScrollbarDraw scrollbar_draw(Ui& ui, uint64_t id, const Rect& box, float max_offset,
+                                    float* external_offset = nullptr) {
     Ui::Impl* im = ui.impl;
     ScrollbarDraw out;
-    float& off = im->flags[id];
+    float& off = external_offset ? *external_offset : im->flags[id];
     off = clampf(off, 0.0f, max_offset);
     const uint64_t focus_id = scrollbar_slot(id, "scrollfocus");
     const Rect track = scrollbar_geom(box, off, max_offset).track;
@@ -15863,6 +15896,14 @@ inline ScrollbarDraw scrollbar_draw(Ui& ui, uint64_t id, const Rect& box, float 
     if (focused) paint_focus_ring(ui, g.thumb, 3.5f, ui.theme().focus_ring);
     out.need_frame = (a < 0.79f);
     return out;
+}
+
+bool textarea_scroll_interact(Ui::Impl* ui, uint64_t id, const Rect& box, float max_offset, float& offset) {
+    return scrollbar_interact(ui, id, box, max_offset, offset);
+}
+
+bool textarea_scroll_draw(Ui& ui, uint64_t id, const Rect& box, float max_offset, float& offset) {
+    return scrollbar_draw(ui, id, box, max_offset, &offset).need_frame;
 }
 } // namespace detail
 
