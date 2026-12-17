@@ -1883,7 +1883,8 @@ int start_page_from_env() {
 
 // AINO_SHOT_BMP=<路径> 将后备缓冲保存为 24bit BMP，供无桌面的环境抓取渲染结果。
 void dump_canvas_bmp(aino::Window &win, const char *path) {
-    aino::Canvas &cv = win.impl->canvas;
+    // 条带或轮换缓冲需要先还原上一帧完整像素。
+    aino::Canvas &cv = win.ui().impl->raster();
     if (!cv.px || cv.w <= 0 || cv.h <= 0 || cv.stride <= 0)
         return;
     std::FILE *f = std::fopen(path, "wb");

@@ -335,7 +335,8 @@ aino::Theme app_theme(bool dark) {
 // AINO_SHOT_BMP=<路径> 把当前后备缓冲存成 24bit BMP —— 与 gallery.cpp / tools
 // 回归探针同一套协议，供无桌面环境抓渲染结果；写完即退出。
 void dump_canvas_bmp(aino::Window& win, const char* path) {
-    aino::Canvas& cv = win.impl->canvas;
+    // 条带或轮换缓冲需要先还原上一帧完整像素。
+    aino::Canvas& cv = win.ui().impl->raster();
     if (!cv.px || cv.w <= 0 || cv.h <= 0 || cv.stride <= 0) return;
     std::FILE* f = std::fopen(path, "wb");
     if (!f) return;
