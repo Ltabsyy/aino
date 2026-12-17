@@ -8,7 +8,7 @@
 cmake --build build --config Release --target aino_primitives_demo
 ```
 
-程序提供圆角、线宽、不透明度调整，浅深主题切换，以及可滚动的八组图元展示。
+程序提供圆角、线宽、不透明度调整，浅深主题切换，以及可滚动的九组图元展示。
 
 ## 1. 几何
 
@@ -19,6 +19,7 @@ void stroke_rect(const Rect& r, const Color& c, float radius = 0, float width = 
 void fill_rect_s(const Rect& r, const Color& c, float radius, float smooth);
 void stroke_rect_s(const Rect& r, const Color& c, float radius, float width, float smooth);
 void fill_circle(float cx, float cy, float radius, const Color& c);
+void fill_polygon(const std::vector<Vec2>& pts, const Color& c);
 void fill_crescent(float cx, float cy, float radius,
                    float cut_cx, float cut_cy, float cut_radius, const Color& c);
 void draw_line(float x0, float y0, float x1, float y1, const Color& c, float width = 1);
@@ -27,6 +28,17 @@ void draw_line(float x0, float y0, float x1, float y1, const Color& c, float wid
 `clear` 填满后备缓冲。圆角矩形半径限制到短边的一半，描边在边界内侧。
 显式连续圆角接口以 `smooth` 控制曲率，负值取主题的 `corner_smoothing`；0 为圆弧圆角。
 线段两端为圆头。透明色、空矩形或无效半径不绘制。
+
+`fill_polygon` 按传入顺序连接顶点并自动闭合，采用奇偶规则填充，因此也支持凹多边形与星形。
+顶点使用逻辑坐标，少于三个顶点、非有限坐标或全透明颜色时不绘制；结果遵守当前裁剪和绘制变换。
+例如：
+
+```cpp
+std::vector<aino::Vec2> diamond = {
+    {120, 24}, {168, 56}, {120, 88}, {72, 56},
+};
+ui.fill_polygon(diamond, ui.theme().tint);
+```
 
 `fill_crescent` 是圆减圆的几何差集，挖空部分保留原背景；不需要用背景色覆盖。
 它适合展示几何构造；应用里的月亮图标使用 `SystemIcon::Moon`。

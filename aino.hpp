@@ -2229,6 +2229,13 @@ public:
      * @param c 填充色。
      */
     void fill_circle(float cx, float cy, float radius, const Color& c);
+    /**
+     * @brief 填充由顶点围成的简单多边形。
+     * @param pts 逻辑坐标顶点，按顺序连接并自动闭合；奇偶规则填充，支持凹多边形。
+     * @param c 填充颜色，包含 alpha。
+     * @note 少于三个顶点、坐标非有限或颜色全透明时不绘制；尊重当前裁剪与绘制变换。
+     */
+    void fill_polygon(const std::vector<Vec2>& pts, const Color& c);
     // 月牙（图标用）：圆 (cx,cy,r) 减去圆 (cut_cx,cut_cy,cut_r)。
     // **不是**用背景色挖洞 —— 减法是几何上的，底下是什么色都不会穿帮。
     /**
@@ -7334,7 +7341,8 @@ public:
 // 每帧仍照常运行用户回调、布局和命中测试。只记录可独立重放的绘制操作，
 // 比较最终可见内容后再光栅化；需读回像素的操作在原位置提交全部待绘制命令。
 struct PaintOp {
-    enum Kind { Fill, Rounded, Stroke, Inner, Text, Mono, Circle, Line, Gradient, Shadow, Icon, Arc, Tail } kind;
+    enum Kind { Fill, Rounded, Stroke, Inner, Text, Mono, Circle, Line, Gradient, Shadow, Icon, Arc, Tail,
+                Polygon } kind;
     Rect box, clip;
     Color color;
     float radius = 0, width = 0, smooth = 0;
@@ -7344,6 +7352,7 @@ struct PaintOp {
     Color bottom;
     std::shared_ptr<const SystemIconMask> icon;
     float sweep = 0;
+    std::shared_ptr<const std::vector<Vec2>> polygon;
 
     Rect bounds() const {
         if (kind == Text || kind == Mono) return clip;
@@ -7358,6 +7367,14 @@ struct PaintOp {
     static bool equal(Rect a, Rect b) {
         return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
     }
+    static bool same_polygon(const std::shared_ptr<const std::vector<Vec2>>& a,
+                             const std::shared_ptr<const std::vector<Vec2>>& b) {
+        if (a == b) return true;
+        if (!a || !b || a->size() != b->size()) return false;
+        for (size_t i = 0; i < a->size(); ++i)
+            if ((*a)[i].x != (*b)[i].x || (*a)[i].y != (*b)[i].y) return false;
+        return true;
+    }
     // 小数 DPI 下 (n / scale) * scale 有浮点尾差。只在整数平移时容许千分之一
     // 像素以内的误差，且不得跨越字形基线的取整边界。原位绘制仍严格比较。
     bool matches(const PaintOp& other, float dy) const {
@@ -7367,7 +7384,8 @@ struct PaintOp {
                 && std::floor(box.y + dy + .5f) == std::floor(other.box.y + .5f)))
             && color == other.color && radius == other.radius && width == other.width
             && smooth == other.smooth && font_size == other.font_size && weight == other.weight
-            && bottom == other.bottom && icon == other.icon && sweep == other.sweep && text == other.text;
+            && bottom == other.bottom && icon == other.icon && sweep == other.sweep
+            && same_polygon(polygon, other.polygon) && text == other.text;
     }
     bool same(const PaintOp& other) const { return equal(clip, other.clip) && matches(other, 0); }
 
@@ -7388,6 +7406,14 @@ struct PaintOp {
         case Shadow: raster_shadow(cv, r, radius, width, color, smooth); break;
         case Arc:    raster_arc(cv, r.x, r.y, radius, width, color, smooth, sweep, 1); break;
         case Tail:   raster_ring_tail(cv, r.x, r.y, radius, width, color, smooth, .14f, top); break;
+        case Polygon:
+            if (polygon) {
+                std::vector<Vec2> pts;
+                pts.reserve(polygon->size());
+                for (const Vec2& p : *polygon) pts.push_back(Vec2(r.x + p.x, r.y + p.y));
+                raster_poly(cv, pts, color);
+            }
+            break;
         case Gradient: {
             RowPaint paint;
             paint.c0 = color; paint.c1 = bottom; paint.grad = true;
@@ -8007,7 +8033,7 @@ struct Ui::Impl {
                       std::shared_ptr<const detail::SystemIconMask> icon = {}, float sweep = 0) {
         if (!can_record()) return false;
         detail::PaintOp op{kind, r, paint_clip(), color, radius, width, smooth, {}, 0, 400,
-                              bottom, std::move(icon), sweep};
+                              bottom, std::move(icon), sweep, {}};
         if (!op.bounds().empty()) recording->ops.push_back(std::move(op));
         return true;
     }
@@ -8018,7 +8044,7 @@ struct Ui::Impl {
         if (!clip.empty())
             recording->ops.push_back({mono ? detail::PaintOp::Mono : detail::PaintOp::Text,
                                       {x, y, 0, 0}, clip, color, 0, 0, 0,
-                                      str, size, weight, {}, {}, 0});
+                                      str, size, weight, {}, {}, 0, {}});
         return true;
     }
     // 直接访问像素的操作需要全幅画布；先按原顺序提交所有已记录命令。
@@ -9626,6 +9652,48 @@ void Ui::fill_circle(float cx, float cy, float radius, const Color& c) {
     const Vec2 p = impl->xf_map(cx, cy);
     if (impl->record_shape(detail::PaintOp::Circle, {p.x, p.y, 0, 0}, c, impl->xf_len(radius), 0, 0)) return;
     detail::raster_circle(impl->raster(), p.x, p.y, impl->xf_len(radius), c);
+}
+
+void Ui::fill_polygon(const std::vector<Vec2>& pts, const Color& c) {
+    detail::ProfTick _pt(&impl->pf_fill_us, &impl->pf_fill_n, impl->prof_on);
+    if (pts.size() < 3 || c.a == 0) return;
+    float x0 = pts[0].x, y0 = pts[0].y, x1 = x0, y1 = y0;
+    for (const Vec2& p : pts) {
+        if (!std::isfinite(p.x) || !std::isfinite(p.y)) return;
+        x0 = std::min(x0, p.x); y0 = std::min(y0, p.y);
+        x1 = std::max(x1, p.x); y1 = std::max(y1, p.y);
+    }
+    if (impl->measure_on) {
+        if (x1 > x0 && y1 > y0) impl->measure_add(Rect(x0, y0, x1 - x0, y1 - y0));
+        return;
+    }
+    if (!impl->canvas) return;
+
+    // 变换后的顶点同时作为包围盒和增量绘制记录的相对坐标。
+    std::vector<Vec2> mapped;
+    mapped.reserve(pts.size());
+    float left = 0, top = 0, right = 0, bottom = 0;
+    for (size_t i = 0; i < pts.size(); ++i) {
+        const Vec2 q = impl->xf_map(pts[i].x, pts[i].y);
+        if (!std::isfinite(q.x) || !std::isfinite(q.y)) return;
+        mapped.push_back(q);
+        left = i ? std::min(left, q.x) : q.x;
+        top = i ? std::min(top, q.y) : q.y;
+        right = i ? std::max(right, q.x) : q.x;
+        bottom = i ? std::max(bottom, q.y) : q.y;
+    }
+    if (right <= left || bottom <= top) return;
+    const Rect box(left, top, right - left, bottom - top);
+
+    if (impl->recording && impl->can_record(mapped.size() * sizeof(Vec2))) {
+        for (Vec2& p : mapped) { p.x -= left; p.y -= top; }
+        auto polygon = std::make_shared<const std::vector<Vec2>>(std::move(mapped));
+        detail::PaintOp op{detail::PaintOp::Polygon, box, impl->paint_clip(), c, 0, 0, 0, {}, 0, 400,
+                           {}, {}, 0, std::move(polygon)};
+        if (!op.bounds().empty()) impl->recording->ops.push_back(std::move(op));
+        return;
+    }
+    detail::raster_poly(impl->raster(), mapped, c);
 }
 
 void Ui::fill_crescent(float cx, float cy, float radius,

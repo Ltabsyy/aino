@@ -150,6 +150,7 @@ ui.pop_transform();
 | 图元 | 无旋转（平移/缩放） | 有旋转 |
 |---|---|---|
 | `fill_rect` / `stroke_rect` | 精确（走原来的专用光栅器） | 多边形近似（每角 5 段圆弧，`raster_poly` 抗锯齿） |
+| `fill_polygon` | 精确（顶点映射） | 精确（顶点映射） |
 | `fill_circle` | 精确 | 精确（圆旋转不变，半径按缩放走） |
 | `draw_line` | 精确 | 精确（端点映射，宽度按缩放） |
 | `draw_text` | 字号按 scale 放大 | 仅 Windows GDI 原生旋转；X11/Wayland/CoreText 当前忽略文字旋转角度 |
