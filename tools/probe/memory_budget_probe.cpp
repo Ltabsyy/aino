@@ -27,7 +27,8 @@ int main() {
     std::vector<std::string> docs;
     docs.reserve(100);
     for (int i = 0; i < 100; ++i) {
-        docs.push_back(std::string(80, char('a' + i % 26)));
+        // 短文本按内容复用。保证 100 个不同的 80 字节键，确实超过 8 KiB 预算。
+        docs.push_back(std::string(78, 'a') + char('0' + i / 10) + char('0' + i % 10));
         const auto& lines = aino::detail::wrap_layout(im, docs.back(), 640, 14, 400, false);
         check(lines.size() == 1 && lines[0] == docs.back(), "cached layout is exact");
         check(im->wrap_bytes <= wrap_budget && im->wrap_cache.size() == im->wrap_lru.size(),

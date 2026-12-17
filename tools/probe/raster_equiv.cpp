@@ -184,6 +184,76 @@ struct Buf {
     void reset() { std::fill(mem.begin(), mem.end(), uint8_t(0)); }
 };
 
+// 同一组 UI 调用分别直接绘制、录制重放，覆盖双向滚动、局部变化和 72 行边界。
+static void test_incremental_paint() {
+    struct Ink : TextRenderer {
+        void init(float, const std::string&, const std::string&) override {}
+        void release() override {}
+        float measure(const std::string& s, float, int) override { return float(s.size()) * 6; }
+        float ascent(float, int) override { return 10; }
+        float line_height(float, int) override { return 14; }
+        void draw(Canvas& cv, const std::string& s, float x, float y, float, int,
+                  const Color& c, const Rect& clip) override {
+            for (char ch : s) {
+                const Rect ink = Rect(x, y, 4, float(7 + ch % 6)).intersect(clip);
+                for (int row = int(ink.y); row < int(ink.bottom()); ++row)
+                    cv.blend_row(row, int(ink.x), int(ink.right()), c);
+                x += 6;
+            }
+        }
+    } ink;
+    constexpr int w = 155, h = 211;
+    const Rect viewport(5, 11, 144, 190);
+    Buf reference(w, h), actual(w + 5, h), band(w, paint_band_rows);
+    actual.cv.w = w; // 行尾留有填充，不能用宽度替代 stride。
+    auto page = [&](Canvas& cv, PaintList* list, int offset, int edit) {
+        Ui ui;
+        ui.impl->canvas = &cv;
+        ui.impl->text = &ink;
+        ui.impl->paint_list = list;
+        ui.begin_frame(float(w), float(h), .016f, 1);
+        ui.clear(Color::hex(0xf5f5f7));
+        ui.push_clip(viewport);
+        for (int i = 0; i < 14; ++i) {
+            const float y = 13.f + i * 27 - offset;
+            ui.fill_rect({8, y, 119, 25}, Color(70, 100, 155, 122), 6);
+            ui.draw_text(i == edit ? "changed" : std::to_string(i), {15, y + 5, 90, 14},
+                         Color::black(), Style().font(12).left().top());
+        }
+        ui.pop_clip();
+        ui.fill_rect({139, 14.f + offset / 2, 5, 25}, Color::black(), 2);
+        ui.end_frame();
+        if (list) list->add_scroll(viewport, float(offset), 15);
+    };
+    PaintList previous;
+    int old_offset = 0;
+    for (int offset : {0, 19, 56, 30, 30, 0}) {
+        PaintList now;
+        const int edit = offset == 30 ? 4 : -1;
+        page(reference.cv, nullptr, offset, edit);
+        page(actual.cv, &now, offset, edit);
+        const bool first = previous.ops.empty();
+        const auto damage = paint_damage(first ? nullptr : &previous, now, w, h);
+        if (!first && (damage.dy != old_offset - offset || (offset == old_offset && damage.count))) {
+            ++g_fail;
+            std::printf("  [FAIL] scroll reuse %d -> %d, dy=%d regions=%d\n",
+                        old_offset, offset, damage.dy, damage.count);
+        }
+        damage.move(actual.cv);
+        for (int i = 0; i < damage.count; ++i) now.paint(actual.cv, ink, 0, damage.regions[i]);
+        compare("incremental scroll", reference.cv, actual.cv, w, h);
+        for (int y = 0; y < h; y += paint_band_rows) {
+            const int rows = std::min(paint_band_rows, h - y);
+            now.paint(band.cv, ink, y, Rect(0, float(y), w, float(rows)));
+            Canvas slice = reference.cv;
+            slice.px += size_t(y) * slice.stride;
+            compare("band replay", slice, band.cv, w, rows);
+        }
+        previous = std::move(now);
+        old_offset = offset;
+    }
+}
+
 // Independent inverse mapping, with no production copy/scanline shortcuts.
 static void test_image_transform() {
     Image image;
@@ -276,6 +346,7 @@ static void test_line_scan() {
 }
 
 int main() {
+    test_incremental_paint();
     test_line_scan();
     test_image_transform();
     const int W = 140, H = 90;

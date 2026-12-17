@@ -138,7 +138,7 @@ cmake --build build --config Release --target aino_primitives_demo
 ```
 
 只接入库可设置 `-DAINO_BUILD_EXAMPLES=OFF`，安装后通过 `find_package(aino 0.5.4 CONFIG REQUIRED)`
-与 `aino::aino` 使用；0.5.6 接受同一 0.5 系列中 0.5.4 起的兼容版本请求。
+与 `aino::aino` 使用。兼容范围从 0.5.4 到当前版本，仅限 0.5 系列。
 完整接入与发布验收方法见[快速开始](docs/wiki/01-quickstart.md)。
 
 `win.run(frame_cb)` 管理主循环，窗口按需重绘；`WindowConfig::anim_fps` 可设置动画帧率上限，

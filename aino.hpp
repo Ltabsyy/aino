@@ -53,7 +53,7 @@
 /**
  * @brief 完整版本的字符串字面量。
  */
-#define AINO_VERSION "0.5.6"
+#define AINO_VERSION "0.5.7"
 
 #include <cstdint>
 #include <cstddef>
@@ -10573,14 +10573,15 @@ inline void paint_focus_outline(Ui& ui, const Rect& r, float radius, const Color
         const float right = float(cv->clipped ? cv->clip_x1 : cv->w);
         const float bottom = float(cv->clipped ? cv->clip_y1 : cv->h);
         float fraction = 1.0f;
-        // A one-pixel tolerance accounts for integer clip rounding. Otherwise,
-        // partially scrolled-out controls must still be clipped at the edge.
-        if (box.w > 0.0f && box.x >= left - 1.0f && box.right() <= right + 1.0f) {
+        // 主体完全离开时仍可能露出外环，此时保持原始几何，交由画布裁剪。
+        // 主体可见时按完整落入视口的轴收紧，一像素容差用于裁剪取整。
+        const bool visible = !box.intersect(Rect::from_ltrb(left, top, right, bottom)).empty();
+        if (visible && box.x >= left - 1.0f && box.right() <= right + 1.0f) {
             if (box.x > outer.x) fraction = std::min(fraction, (box.x - left) / (box.x - outer.x));
             if (outer.right() > box.right())
                 fraction = std::min(fraction, (right - box.right()) / (outer.right() - box.right()));
         }
-        if (box.h > 0.0f && box.y >= top - 1.0f && box.bottom() <= bottom + 1.0f) {
+        if (visible && box.y >= top - 1.0f && box.bottom() <= bottom + 1.0f) {
             if (box.y > outer.y) fraction = std::min(fraction, (box.y - top) / (box.y - outer.y));
             if (outer.bottom() > box.bottom())
                 fraction = std::min(fraction, (bottom - box.bottom()) / (outer.bottom() - box.bottom()));

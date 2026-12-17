@@ -109,7 +109,7 @@ find_package(aino 0.5.4 CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE aino::aino)
 ```
 
-仍须在且仅在一个 `.cpp` 定义 `AINO_IMPLEMENTATION`。0.5.6 的包匹配承诺为
+仍须在且仅在一个 `.cpp` 定义 `AINO_IMPLEMENTATION`。CMake 包的兼容范围为
 0.5.4 起、同一 0.5 次版本且不高于当前版本；0.5.3 及更早的源码有已移除 API，不能自动接受。
 `tools/probe/package_consumer/` 展示安装后的双编译单元接入方式。
 

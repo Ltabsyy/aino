@@ -248,6 +248,22 @@ static void test_button() {
             ring_pixels += pixel.r != 255 || pixel.g != 255 || pixel.b != 255;
         }
     check(ring_pixels > 0, "clipped button keeps the visible outer focus ring");
+    auto partial_focus = [&](const Rect& clip) {
+        ui.clear(aino::Color::white());
+        aino::detail::grab_focus(ui.impl, ui.impl->widget_id("button", box, 0, 907));
+        ui.push_clip(clip);
+        ui.button("focus", box, aino::Style().id(907).ghost());
+        ui.pop_clip();
+    };
+    d.idle([&] { partial_focus({135, 16, 14, 44}); });
+    const auto edge = sf.at(141, 38);
+    check(edge.r != 255 || edge.g != 255 || edge.b != 255,
+          "partially visible focused button retains its outer edge");
+    check(sf.at(134, 38) == aino::Color::white(), "focus ring respects clip boundary");
+    d.idle([&] { partial_focus({135, 20, 14, 36}); });
+    const auto inset = sf.at(138, 38);
+    check(int(inset.b) - int(inset.r) > 15 && sf.at(141, 38) == aino::Color::white(),
+          "tight clip keeps a visible inset ring on a partially exposed button");
 }
 
 // ---------------------------------------------------------------- 2. 图标按钮

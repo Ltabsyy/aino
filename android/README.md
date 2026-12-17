@@ -36,6 +36,10 @@ Android Studio 的 SDK Manager 可安装 Android 组件。脚本会查找默认�
 自定义 SDK / JDK 路径分别用 `ANDROID_HOME` / `JAVA_HOME`，特定 NDK 用 `ANDROID_NDK_HOME`。
 FreeType 在首次构建时下载，不需要手动编译或安装运行库。
 
+Android APK 包含 [FreeType](https://freetype.org/) 的字体渲染代码。分发 APK 时请保留以下致谢。
+
+This software is based in part on the work of the FreeType Team.
+
 只编译执行 `python android/build_apk.py`，产物在 `android/build/`；`--launch` 需要
 连接开启 USB 调试的设备，模拟器可加 `--abi x86_64`。当前使用本机调试签名。
 

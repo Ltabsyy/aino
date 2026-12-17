@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.15)
 cmake_policy(SET CMP0091 NEW)
-project(aino_demo VERSION 0.5.6 LANGUAGES CXX)
+project(aino_demo VERSION 0.5.7 LANGUAGES CXX)
 
 if(MSVC AND CMAKE_GENERATOR MATCHES "Ninja")
     include(cmake/MsvcDependencies.cmake)
