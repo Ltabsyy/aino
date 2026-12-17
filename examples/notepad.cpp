@@ -10,12 +10,14 @@
 #include "../aino.hpp"
 
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
 
 #if defined(AINO_PLATFORM_WINDOWS)
 #    include <commdlg.h>
+#    include <shellapi.h>
 #endif
 
 using aino::Rect;
@@ -43,10 +45,11 @@ std::wstring wide_from_utf8(const std::string& value) {
 std::string utf8_from_wide(const wchar_t* value) {
     if (!value)
         return {};
-    const int length = WideCharToMultiByte(CP_UTF8, 0, value, -1, nullptr, 0, nullptr, nullptr);
-    std::string result(size_t(length > 0 ? length - 1 : 0), '\0');
-    if (length > 1)
-        WideCharToMultiByte(CP_UTF8, 0, value, -1, result.data(), length - 1, nullptr, nullptr);
+    const int count = int(wcslen(value));
+    const int length = WideCharToMultiByte(CP_UTF8, 0, value, count, nullptr, 0, nullptr, nullptr);
+    std::string result(size_t(length), '\0');
+    if (length)
+        WideCharToMultiByte(CP_UTF8, 0, value, count, result.data(), length, nullptr, nullptr);
     return result;
 }
 
@@ -75,7 +78,7 @@ bool choose_file(NotepadApp&, bool) {
 #endif
 
 bool load_file(NotepadApp& app, const std::string& path) {
-    std::ifstream file(path, std::ios::binary);
+    std::ifstream file(std::filesystem::u8path(path), std::ios::binary);
     if (!file)
         return false;
     app.text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
@@ -88,7 +91,7 @@ bool load_file(NotepadApp& app, const std::string& path) {
 bool save_file(NotepadApp& app) {
     if (app.path.empty() && !choose_file(app, true))
         return false;
-    std::ofstream file(app.path, std::ios::binary | std::ios::trunc);
+    std::ofstream file(std::filesystem::u8path(app.path), std::ios::binary | std::ios::trunc);
     if (!file)
         return false;
     file.write(app.text.data(), std::streamsize(app.text.size()));
@@ -170,6 +173,15 @@ int main() {
         return 1;
 
     NotepadApp app;
+#if defined(AINO_PLATFORM_WINDOWS)
+    // 允许将文件拖到可执行文件上打开。与文件对话框使用相同的 Unicode 路径。
+    int argc = 0;
+    if (auto args = CommandLineToArgvW(GetCommandLineW(), &argc)) {
+        if (argc == 2 && !load_file(app, utf8_from_wide(args[1])))
+            app.status = "打开失败";
+        LocalFree(args);
+    }
+#endif
     win.run([&](aino::Ui& ui) { draw_notepad(ui, app); });
     return 0;
 }
