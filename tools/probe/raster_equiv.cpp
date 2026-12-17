@@ -1,4 +1,4 @@
-﻿// 光栅化等价性测试：把优化后的 raster_rrect / raster_rrect_stroke / clear
+// 光栅化等价性测试：把优化后的 raster_rrect / raster_rrect_stroke / clear
 // 与"朴素参考实现"（逐像素 4 倍子采样，就是优化前的算法）逐像素比对。
 //
 // 这是优化这类代码唯一靠谱的验证方式 —— 不看图，直接把新旧算法的输出
@@ -254,6 +254,91 @@ static void test_incremental_paint() {
     }
 }
 
+// textarea 的 overlay 滚动条画在正文区之外：滑块移动/淡出时正文仍可整数平移，
+// 只补画旧、新滑块覆盖的窄条。逐帧与全量重绘对照，覆盖滚动条出现、移动、
+// 淡出、重新出现和聚焦焦点环并存的情形。
+static void test_textarea_scroll_paint() {
+    struct Ink : TextRenderer {
+        void init(float, const std::string&, const std::string&) override {}
+        void release() override {}
+        float measure(const std::string& s, float, int) override { return float(s.size()) * 6; }
+        float ascent(float, int) override { return 10; }
+        float line_height(float, int) override { return 14; }
+        void draw(Canvas& cv, const std::string& s, float x, float y, float, int,
+                  const Color& c, const Rect& clip) override {
+            for (char ch : s) {
+                const Rect ink = Rect(x, y, 4, float(7 + (ch % 6))).intersect(clip);
+                for (int row = int(ink.y); row < int(ink.bottom()); ++row)
+                    cv.blend_row(row, int(ink.x), int(ink.right()), c);
+                x += 6;
+            }
+        }
+    };
+    Ink ink;
+    constexpr int w = 340, h = 300;
+    const Rect box(10, 10, 320, 280);
+    std::string ref_text, act_text;
+    for (int i = 0; i < 80; ++i) {
+        const std::string line = "line " + std::to_string(i) + " abcdefghijklmnopqrstuvwxyz";
+        ref_text += line; ref_text += '\n';
+        act_text += line; act_text += '\n';
+    }
+    Buf reference(w, h), actual(w, h);
+    Ui ref_ui, act_ui;
+    ref_ui.impl->text = &ink;
+    act_ui.impl->text = &ink;
+    const Color bg = Color::hex(0xF5F5F7);
+    struct InputState { float mx, my; bool down, pressed, released; float wheel; };
+    auto draw_frame = [&](Ui& ui, Canvas& cv, PaintList* list, std::string& text,
+                          const InputState& s) {
+        ui.impl->canvas = &cv;
+        ui.impl->paint_list = list;
+        ui.begin_frame(float(w), float(h), 1.0f / 60.0f, 1.0f);
+        ui.impl->input = Input{};
+        ui.impl->input.mouse = {s.mx, s.my};
+        ui.impl->input.down[0] = s.down;
+        ui.impl->input.pressed[0] = s.pressed;
+        ui.impl->input.released[0] = s.released;
+        ui.impl->input.wheel = s.wheel;
+        ui.clear(bg);
+        ui.textarea(&text, box, Style().font(12).background(Color::hex(0xFFFFFF)));
+        ui.end_frame();
+    };
+    PaintList previous;
+    bool have_previous = false;
+    auto step = [&](const char* what, InputState s, bool want_band) {
+        PaintList now;
+        draw_frame(ref_ui, reference.cv, nullptr, ref_text, s);
+        draw_frame(act_ui, actual.cv, &now, act_text, s);
+        const auto damage = paint_damage(have_previous ? &previous : nullptr, now, w, h);
+        if (want_band && (!damage.dy || damage.count < 2)) {
+            ++g_fail;
+            std::printf("  [FAIL] textarea scroll %s: 未复用正文平移 (dy=%d regions=%d)\n",
+                        what, damage.dy, damage.count);
+        }
+        damage.move(actual.cv);
+        for (int i = 0; i < damage.count; ++i)
+            now.paint(actual.cv, ink, 0, damage.regions[i]);
+        compare(what, reference.cv, actual.cv, w, h);
+        previous = std::move(now);
+        have_previous = true;
+    };
+    const float cx = box.cx(), cy = box.cy();
+    step("textarea scroll: idle", {cx, cy, false, false, false, 0}, false);
+    step("textarea scroll: focus press", {box.x + 20, box.y + 24, true, true, false, 0}, false);
+    step("textarea scroll: focus release", {box.x + 20, box.y + 24, false, false, true, 0}, false);
+    step("textarea scroll: wheel appears", {cx, cy, false, false, false, -2}, false);
+    step("textarea scroll: wheel moves thumb", {cx, cy, false, false, false, -2}, true);
+    step("textarea scroll: wheel moves thumb 2", {cx, cy, false, false, false, -2}, true);
+    step("textarea scroll: wheel moves thumb 3", {cx, cy, false, false, false, -2}, true);
+    step("textarea scroll: fade frame", {cx, cy, false, false, false, 0}, false);
+    step("textarea scroll: wheel during fade", {cx, cy, false, false, false, 2}, true);
+    for (int i = 0; i < 60; ++i)
+        step("textarea scroll: idle fade", {cx, cy, false, false, false, 0}, false);
+    step("textarea scroll: wheel reappears", {cx, cy, false, false, false, -2}, false);
+    step("textarea scroll: wheel moves again", {cx, cy, false, false, false, -2}, true);
+}
+
 // Independent inverse mapping, with no production copy/scanline shortcuts.
 static void test_image_transform() {
     Image image;
@@ -347,6 +432,7 @@ static void test_line_scan() {
 
 int main() {
     test_incremental_paint();
+    test_textarea_scroll_paint();
     test_line_scan();
     test_image_transform();
     const int W = 140, H = 90;

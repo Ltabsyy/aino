@@ -1,4 +1,4 @@
-﻿// 滚动条交互检查：
+// 滚动条交互检查：
 //   · 按下滑块拖动 → 按比例改偏移（不是"每像素 1 像素"那种假拖动）
 //   · 点轨道 → 滑块中心跳到点击处
 //   · 拖动中鼠标离开视口（甚至移出窗口）→ 仍然跟随，直到松手
@@ -47,6 +47,13 @@ struct Surface {
     ~Surface() {
         if (dc) DeleteDC(dc);
         if (bmp) DeleteObject(bmp);
+    }
+    aino::Color at(float x, float y) const {
+        const int ix = int(x), iy = int(y);
+        if (ix < 0 || iy < 0 || ix >= w || iy >= h) return aino::Color(0, 0, 0, 0);
+        const uint8_t* q = cv.px + size_t(iy) * size_t(cv.stride) + size_t(ix) * 4u;
+        return aino::Color(q[aino::detail::CH_R], q[aino::detail::CH_G],
+                           q[aino::detail::CH_B], q[aino::detail::CH_A]);
     }
 };
 
@@ -269,6 +276,263 @@ int main() {
         ui.end_frame();
         check(ui.scroll_offset(kBox) > 1.0f, "S14 滚轮通道仍然有效",
               "off=" + std::to_string(ui.scroll_offset(kBox)));
+    }
+
+    auto same_rgb = [](const aino::Color& a, const aino::Color& b) {
+        return a.r == b.r && a.g == b.g && a.b == b.b;
+    };
+
+    // ---------------------------------------------------------------- textarea 内建滚动条
+    {
+        Surface wide(520, 260);
+        Harness h(&wide);
+        auto& ui = h.ui;
+        const aino::Rect box(20, 20, 300, 120);
+        std::string text;
+        for (int i = 0; i < 40; ++i) {
+            if (i) text += '\n';
+            text += "line " + std::to_string(i);
+        }
+        const uint64_t id = ui.impl->widget_id("textarea", box, 0, 417);
+        const auto draw = [&] { return ui.textarea(&text, box, aino::Style().id(417).font(14)); };
+        auto frame = [&](float mx, float my, bool down, bool pressed, bool released, float wheel = 0.0f) {
+            ui.begin_frame(520.0f, 260.0f, 1.0f / 60.0f, 1.0f);
+            auto& in = ui.impl->input;
+            in.mouse = {mx, my};
+            in.down[0] = down;
+            in.pressed[0] = pressed;
+            in.released[0] = released;
+            in.wheel = wheel;
+            const bool changed = draw();
+            ui.end_frame();
+            return changed;
+        };
+        const float lh = ui.line_height(14.0f);
+        const float view_h = box.h - 16.0f;
+        const float max_off = std::max(0.0f, lh * 40.0f - view_h);
+        const float inset = std::min(ui.theme().radius, box.h * 0.25f);
+        const aino::Rect bar_box(box.x, box.y + inset, box.w, box.h - inset * 2.0f);
+        const float& offset = ui.impl->flags[id * 89u + 1u];
+        const uint64_t grab_slot = aino::detail::scrollbar_slot(id, "scrollgrab");
+
+        frame(box.cx(), box.cy(), false, false, false);
+        const aino::Color bg_at_bar = wide.at(bar_box.right() - 6.0f, bar_box.cy());
+        frame(box.cx(), box.cy(), false, false, false, -3.0f);
+        check(max_off > 0.0f && offset > 0.0f && offset <= max_off,
+              "S15 textarea 溢出时滚轮滚动内建偏移", "off=" + std::to_string(offset));
+        check(ui.impl->repaint_timeout_ms() > 0 && ui.impl->repaint_timeout_ms() <= 17,
+              "S16 textarea 滚动条淡出使用定时帧");
+        const auto g0 = aino::detail::scrollbar_geom(bar_box, offset, max_off);
+        check(!same_rgb(wide.at(g0.thumb.cx(), g0.thumb.cy()), bg_at_bar),
+              "S17 textarea 滚动后画出 overlay 滑块",
+              "thumb.cy=" + std::to_string(g0.thumb.cy()));
+        check(ui.impl->active == 0, "S18 textarea 滚轮滚动不占用指针捕获");
+
+        frame(60.0f, 45.0f, true, true, false);
+        frame(60.0f, 45.0f, false, false, true);
+        const int caret_at_click = ui.impl->caret;
+        check(ui.impl->focus_id == id && caret_at_click > 0,
+              "S19 textarea 正文点击仍可聚焦并定位 caret");
+
+        const auto g = aino::detail::scrollbar_geom(bar_box, offset, max_off);
+        const float grab = g.thumb.cy() - g.thumb.y;
+        const float before_press = offset;
+        check(!frame(g.thumb.cx(), g.thumb.cy(), true, true, false),
+              "S20 按下滑块不修改文本");
+        check(std::fabs(offset - before_press) < 0.05f && ui.impl->focus_id == id
+                  && ui.impl->caret == caret_at_click,
+              "S21 按下滑块不改 caret、不抢文本焦点");
+        check(ui.impl->active == grab_slot, "S22 textarea 滑块先于正文抢占本次按下");
+        const float half_y = bar_box.y + grab + g.travel * 0.5f;
+        frame(g.thumb.cx(), half_y, true, false, false);
+        check(std::fabs(offset - max_off * 0.5f) < 2.5f,
+              "S23 拖动 textarea 滑块到行程一半 → 偏移一半", "off=" + std::to_string(offset));
+        check(ui.impl->caret == caret_at_click && ui.impl->focus_id == id,
+              "S24 拖动滑块过程中 caret 与焦点不变");
+        frame(g.thumb.cx(), bar_box.bottom() + 80.0f, true, false, false);
+        check(std::fabs(offset - max_off) < 0.5f, "S25 拖出 textarea 下沿 → 夹到最大偏移");
+        frame(g.thumb.cx(), bar_box.bottom() + 80.0f, false, false, true);
+        check(ui.impl->active == 0 && ui.impl->caret == caret_at_click,
+              "S26 松开 textarea 滑块后释放捕获且不改 caret");
+
+        // 拖回顶部，再点击轨道下方：滑块应中心跳到点击处，正文不受影响。
+        auto gtop = aino::detail::scrollbar_geom(bar_box, offset, max_off);
+        frame(gtop.thumb.cx(), gtop.thumb.cy(), true, true, false);
+        frame(gtop.thumb.cx(), bar_box.y - 60.0f, true, false, false);
+        frame(gtop.thumb.cx(), bar_box.y - 60.0f, false, false, true);
+        check(offset < 0.5f, "S27 将滑块拖回顶部");
+        const float ty = bar_box.y + bar_box.h * 0.8f;
+        const int caret_before_track = ui.impl->caret;
+        frame(bar_box.right() - 4.0f, ty, true, true, false);
+        check(offset > max_off * 0.6f, "S28 点击 textarea 轨道下方 → 滑块跳到点击处",
+              "off=" + std::to_string(offset));
+        check(ui.impl->active == grab_slot && ui.impl->caret == caret_before_track
+                  && ui.impl->focus_id == id,
+              "S29 点击轨道不改 caret、不抢焦点，捕获属于滚动条");
+        frame(bar_box.right() - 4.0f, ty, false, false, true);
+
+        // 停手 0.9 秒后淡出；之后仅悬停轨道也应重新出现滑块。
+        for (int i = 0; i < 64; ++i) frame(box.cx(), box.cy(), false, false, false);
+        const auto gh = aino::detail::scrollbar_geom(bar_box, offset, max_off);
+        check(same_rgb(wide.at(gh.thumb.cx(), gh.thumb.cy()), bg_at_bar),
+              "S30 textarea 滚动条停手后淡出");
+        frame(bar_box.right() - 4.0f, bar_box.cy(), false, false, false);
+        check(!same_rgb(wide.at(gh.thumb.cx(), gh.thumb.cy()), bg_at_bar),
+              "S31 悬停轨道即显示 textarea 滑块");
+    }
+
+    // ---------------------------------------------------------------- textarea 不新增 Tab 停靠点
+    {
+        Surface sf(420, 260);
+        Harness h(&sf);
+        auto& ui = h.ui;
+        std::string text;
+        for (int i = 0; i < 30; ++i) text += "line\n";
+        const aino::Rect area(20, 20, 300, 100), after(20, 150, 120, 30);
+        const uint64_t area_id = ui.impl->widget_id("textarea", area, 0, 513);
+        const uint64_t after_id = ui.impl->widget_id("button", after, aino::detail::hash_string("After"));
+        auto draw = [&] {
+            ui.textarea(&text, area, aino::Style().id(513));
+            ui.button("After", after);
+        };
+        auto key = [&](int k, bool shift) {
+            ui.begin_frame(420.0f, 260.0f, 1.0f / 60.0f, 1.0f);
+            ui.impl->input.key_pressed[k] = true;
+            if (k == aino::KEY_TAB) ui.impl->input.key_shift[k] = shift;
+            draw();
+            ui.end_frame();
+        };
+        auto focused = [&](uint64_t id) {
+            return ui.focused_id() == reinterpret_cast<void*>(uintptr_t(id));
+        };
+        const std::string original = text;
+        key(aino::KEY_TAB, false);
+        check(focused(area_id), "S32 溢出 textarea 仍是首个 Tab 停靠点");
+        key(aino::KEY_TAB, false);
+        check(focused(after_id) && text == original,
+              "S33 溢出 textarea 的 Tab 直接离开，不额外停在滚动条上");
+        key(aino::KEY_TAB, true);
+        check(focused(area_id) && text == original, "S34 Shift+Tab 回到溢出 textarea");
+    }
+
+    // ---------------------------------------------------------------- 未溢出 / 禁用
+    {
+        Surface sf(360, 220);
+        Harness h(&sf);
+        auto& ui = h.ui;
+        const aino::Rect box(20, 20, 280, 100);
+        std::string short_text = "one\ntwo";
+        const uint64_t sid = ui.impl->widget_id("textarea", box, 0, 601);
+        auto sframe = [&](float mx, float my, bool down, bool pressed, bool released, float wheel) {
+            ui.begin_frame(360.0f, 220.0f, 1.0f / 60.0f, 1.0f);
+            auto& in = ui.impl->input;
+            in = aino::Input{};
+            in.mouse = {mx, my};
+            in.down[0] = down;
+            in.pressed[0] = pressed;
+            in.released[0] = released;
+            in.wheel = wheel;
+            ui.textarea(&short_text, box, aino::Style().id(601));
+            ui.end_frame();
+        };
+        sframe(box.right() - 4.0f, box.cy(), false, false, false, -3.0f);
+        sframe(box.right() - 4.0f, box.y + 30.0f, true, true, false, 0.0f);
+        check(ui.impl->active == sid && ui.impl->flags[sid * 89u + 1u] == 0.0f,
+              "S35 未溢出时右侧仍是正文命中，不产生滚动条拖动");
+        sframe(box.right() - 4.0f, box.y + 30.0f, false, false, true, 0.0f);
+        check(ui.impl->caret > 0, "S36 未溢出时右侧点击照常定位 caret");
+
+        std::string long_value;
+        for (int i = 0; i < 30; ++i) long_value += "line\n";
+        const uint64_t did = ui.impl->widget_id("textarea", box, 0, 602);
+        auto dframe = [&](float mx, float my, bool down, bool pressed, bool released, float wheel) {
+            ui.begin_frame(360.0f, 220.0f, 1.0f / 60.0f, 1.0f);
+            auto& in = ui.impl->input;
+            in = aino::Input{};
+            in.mouse = {mx, my};
+            in.down[0] = down;
+            in.pressed[0] = pressed;
+            in.released[0] = released;
+            in.wheel = wheel;
+            ui.textarea(&long_value, box, aino::Style().id(602).off());
+            ui.end_frame();
+        };
+        dframe(box.cx(), box.cy(), false, false, false, -3.0f);
+        dframe(box.right() - 4.0f, box.cy(), true, true, false, 0.0f);
+        check(ui.impl->active == 0 && ui.impl->flags[did * 89u + 1u] == 0.0f,
+              "S37 禁用 textarea 不响应滚轮或滚动条");
+    }
+
+    // ---------------------------------------------------------------- textarea 选区让出滚动条槽位
+    {
+        Surface sf(380, 240);
+        Harness h(&sf);
+        auto& ui = h.ui;
+        const aino::Rect box(20, 20, 300, 120);
+        std::string value;
+        for (int i = 0; i < 10; ++i) {
+            for (int k = 0; k < 60; ++k) value += 'W';
+            value += '\n';
+        }
+        const uint64_t id = ui.impl->widget_id("textarea", box, 0, 733);
+        auto frame = [&](float mx, float my, bool down, bool pressed, bool released,
+                         int key = 0, bool ctrl = false) {
+            ui.begin_frame(380.0f, 240.0f, 1.0f / 60.0f, 1.0f);
+            auto& in = ui.impl->input;
+            in = aino::Input{};
+            in.mouse = {mx, my};
+            in.down[0] = down;
+            in.pressed[0] = pressed;
+            in.released[0] = released;
+            if (key) {
+                in.key_pressed[key] = true;
+                in.key_down[key] = true;
+                if (ctrl) { in.key_ctrl[key] = true; in.key_down[aino::KEY_CTRL] = true; }
+            }
+            ui.textarea(&value, box, aino::Style().id(733));
+            ui.end_frame();
+        };
+        const float lh = ui.line_height(ui.theme().font_size);
+        const float gx = box.right() - 5.0f;
+        const float gy = box.y + 8.0f + lh * 0.5f;
+        frame(box.cx(), box.cy(), false, false, false);
+        const aino::Color bg = sf.at(gx, gy);
+        frame(60.0f, 40.0f, true, true, false);
+        frame(60.0f, 40.0f, false, false, true);
+        check(ui.impl->focus_id == id, "S38 textarea 聚焦以测试全选");
+        frame(box.cx(), box.cy(), false, false, false, 'A', true);
+        check(ui.impl->caret > 0 && ui.impl->sel_anchor >= 0, "S39 textarea Ctrl+A 建立选区");
+        for (int i = 0; i < 70; ++i) frame(box.cx(), box.cy(), false, false, false);
+        check(same_rgb(sf.at(gx, gy), bg), "S40 选区不画进 textarea 滚动条槽位");
+    }
+
+    // ---------------------------------------------------------------- textarea 与外层滚动区的滚轮归属
+    {
+        Surface sf(420, 280);
+        Harness h(&sf);
+        auto& ui = h.ui;
+        const aino::Rect outer(10, 10, 380, 240), edit(40, 40, 300, 120);
+        std::string value;
+        for (int i = 0; i < 30; ++i) value += "edit line\n";
+        const uint64_t id = ui.impl->widget_id("textarea", edit, 0, 811);
+        auto frame = [&](float mx, float my, float wheel) {
+            ui.begin_frame(420.0f, 280.0f, 1.0f / 60.0f, 1.0f);
+            auto& in = ui.impl->input;
+            in = aino::Input{};
+            in.mouse = {mx, my};
+            in.wheel = wheel;
+            {
+                auto sc = ui.scroll(outer, 900.0f);
+                ui.textarea(&value, edit, aino::Style().id(811));
+            }
+            ui.end_frame();
+        };
+        frame(edit.cx(), edit.cy(), 0.0f);
+        frame(edit.cx(), edit.cy(), 0.0f);
+        const float outer_before = ui.scroll_offset(outer);
+        frame(edit.cx(), edit.cy(), -3.0f);
+        check(ui.impl->flags[id * 89u + 1u] > 0.0f && ui.scroll_offset(outer) == outer_before,
+              "S41 溢出 textarea 在内层消费滚轮，外层滚动区让路");
     }
 
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);

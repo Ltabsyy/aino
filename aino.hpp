@@ -2778,7 +2778,7 @@ public:
      * @param box 组件的逻辑布局区域；调用方负责足够的内容空间。
      * @param st 可选修饰，默认 Style()；未设置属性由组件和主题决定。
      * @return 本帧内容变化时为 true；聚焦或 Enter 本身不表示提交。
-     * @note 仅显式换行，不软换行；超宽行按区域裁剪。Tab/Shift-Tab 遍历焦点，不插入缩进；粘贴可保留 Tab。 编辑状态随稳定模型身份保留；需要变化位置时可用 Style::id()。
+     * @note 仅显式换行，不软换行；超宽行按区域裁剪。内容超出高度时内部纵向滚动，右侧显示与滚动区一致的 overlay 滚动条（滚动或悬停时出现，可拖动滑块、点击轨道，停手后淡出；不进入 Tab 顺序）。Tab/Shift-Tab 遍历焦点，不插入缩进；粘贴可保留 Tab。 编辑状态随稳定模型身份保留；需要变化位置时可用 Style::id()。
      */
     bool textarea(std::string* value, const Rect& box, const Style& st = Style());
     // 星级评分：点击第 i 颗星 → *value = i+1；再点当前值可清零
@@ -7521,13 +7521,29 @@ inline bool scroll_damage(PaintDamage& damage, const PaintList& old, const Paint
         int(std::ceil(inner.x)), int(std::ceil(inner.y)),
         int(std::floor(inner.right())), int(std::floor(inner.bottom()))};
     if (area.left >= area.right || area.bottom - area.top <= std::abs(dy)) return false;
+    Rect fixed_dirty;
     if (now.editor) {
         // 编辑器内的背景、边框和焦点环固定，正文和光标随视口移动。
         if (old.first != now.first || old.ops.size() - old.last != now.ops.size() - now.last) return false;
         for (size_t i = 0; i < now.first; ++i) if (!now.ops[i].same(old.ops[i])) return false;
         for (size_t i = now.last; i < now.ops.size(); ++i) {
-            if (!now.ops[i].same(old.ops[old.last + i - now.last])) return false;
-            if (i >= now.after_ring && !now.ops[i].bounds().intersect(inner).empty()) return false;
+            const PaintOp& old_op = old.ops[old.last + i - now.last];
+            const PaintOp& new_op = now.ops[i];
+            if (i >= now.after_ring) {
+                if (!new_op.same(old_op) || !new_op.bounds().intersect(inner).empty()) return false;
+                continue;
+            }
+            if (new_op.same(old_op)) continue;
+            // 变化的固定层（overlay 滚动条）不能被视口平移涂抹：压在正文区里的
+            // 走普通差异重绘；只在正文区外变化的，单独补画它覆盖的范围。
+            if (!old_op.bounds().intersect(inner).empty() || !new_op.bounds().intersect(inner).empty())
+                return false;
+            for (const Rect& r : {old_op.bounds(), new_op.bounds()}) {
+                if (r.empty()) continue;
+                fixed_dirty = fixed_dirty.empty() ? r : Rect::from_ltrb(
+                    std::min(fixed_dirty.x, r.x), std::min(fixed_dirty.y, r.y),
+                    std::max(fixed_dirty.right(), r.right()), std::max(fixed_dirty.bottom(), r.bottom()));
+            }
         }
         for (auto list : {&old, &now}) for (size_t i = list->first; i < list->last; ++i) {
             const Rect r = list->ops[i].bounds();
@@ -7547,6 +7563,7 @@ inline bool scroll_damage(PaintDamage& damage, const PaintList& old, const Paint
     if (now.editor) {
         damage.add(Rect::from_ltrb(float(area.left), now.viewport.y, float(area.right), float(top)));
         damage.add(Rect::from_ltrb(float(area.left), float(bottom), float(area.right), now.viewport.bottom()));
+        damage.add(fixed_dirty);
     } else {
         // 视口之外的固定工具栏、导航和滚动条可以独立更新。
         update(Rect::from_ltrb(0, 0, float(area.left), damage.bounds.h));
@@ -12734,10 +12751,151 @@ void Ui::image_well(const Rect& box, const Style& st) {
               Rect(box.x, iy + s * 1.05f, box.w, 16.0f), th.label2, ts);
 }
 
+// =============================================================================
+//  overlay 滚动条
+//  滚动区（scroll()/scroll_bar()）与多行文本框共用同一套几何、拖动与淡出逻辑。
+//  偏移由调用方持有：滚动区存在 flags[id]，textarea 存在自己的滚动槽里。
+//  视觉上只有 7px 宽（macOS 的 overlay 滑块），热区给到 15px ——
+//  7px 是画给人看的，不是点得中的尺寸。
+// =============================================================================
+namespace detail {
+struct ScrollbarGeom {
+    Rect track;     // 命中区（右侧 15px 竖条）
+    Rect thumb;     // 滑块（7px 宽，距右边缘 2.5px）
+    float travel;   // 滑块可移动的行程 = box.h - thumb.h
+};
+
+inline ScrollbarGeom scrollbar_geom(const Rect& box, float offset, float max_offset) {
+    ScrollbarGeom g;
+    g.track = Rect(box.right() - 15.0f, box.y, 15.0f, box.h);
+    const float mo = std::max(max_offset, 0.0f);
+    const float thumb_h = std::min(box.h, std::max(28.0f, box.h * (box.h / (box.h + mo))));
+    const float t = mo > 0.0f ? clampf(offset / mo, 0.0f, 1.0f) : 0.0f;
+    g.thumb = Rect(box.right() - 9.5f, box.y + (box.h - thumb_h) * t, 7.0f, thumb_h);
+    g.travel = std::max(box.h - thumb_h, 0.0f);
+    return g;
+}
+
+// Overlay 滚动条在滚动或悬停时出现，停手 0.9 秒后淡出。
+// 激活时刻、上次偏移和拖动抓点均从控件 id 派生，统一状态归属。
+inline uint64_t scrollbar_slot(uint64_t id, const char* kind) {
+    return hash_combine(id, hash_string(kind));
+}
+
+inline float scrollbar_alpha(Ui::Impl* ui, uint64_t id, bool hot, bool moved) {
+    float& act = ui->flags[scrollbar_slot(id, "scrollact")];
+    if (hot || moved) act = ui->clock;
+    if (act <= 0.0f) return 0.0f;                 // 还没滚过：一帧都不画
+    const float age = ui->clock - act;
+    if (hot) return 0.80f;
+    if (age >= 0.9f) return 0.0f;
+    return 0.62f * (1.0f - clampf(age / 0.9f, 0.0f, 1.0f));
+}
+
+// 滚动条交互：按下滑块 → 拖动；按下轨道 → 滑块中心跳到点击处（Windows 传统行为，
+// 比"翻一页"更好预测，也少一次点击）。拖动时鼠标可以离开视口 —— 后端已经
+// SetCapture，down[0] 仍然成立。返回鼠标是否在热区上（用来加深颜色）。
+inline bool scrollbar_interact(Ui::Impl* ui, uint64_t id, const Rect& box, float max_offset, float& offset) {
+    if (ui->measure_on) return false;
+    const ScrollbarGeom g = scrollbar_geom(box, offset, max_offset);
+    const Input& kin = ui->input;
+    const uint64_t sid = scrollbar_slot(id, "scrollgrab");
+    const bool clipped_out = ui->clip_logic_on && g.track.intersect(ui->clip_logic_cur).empty();
+    if (ui->gate_blocked_pointer() || clipped_out) {
+        if (ui->active == sid && ui->active_scope_id == ui->state_scope_id) ui->active = 0;
+        return false;
+    }
+    const bool on_track = kin.pointer_hover && !kin.touch_scrolling && g.track.contains(kin.mouse.x, kin.mouse.y)
+        && !ui->clip_excludes(kin.mouse.x, kin.mouse.y);
+    ui->hover_region(g.track);        // 悬停要变亮，时钟靠帧推进
+
+    float& grab = ui->flags[sid];       // 按下时鼠标在滑块内的相对位置
+    const float travel = std::max(g.travel, 1.0f);
+
+    if (kin.pressed[0] && on_track && !ui->press_taken && ui->active == 0) {
+        ui->press_taken = true;
+        ui->active = sid;
+        ui->active_scope_id = ui->state_scope_id;
+        if (g.thumb.contains(kin.mouse.x, kin.mouse.y)) {
+            grab = kin.mouse.y - g.thumb.y;
+        } else {
+            grab = g.thumb.h * 0.5f;
+            offset = clampf((kin.mouse.y - box.y - grab) / travel, 0.0f, 1.0f) * max_offset;
+            if (ui->request_repaint) ui->request_repaint();
+        }
+    }
+    if (ui->active == sid && kin.down[0]) {
+        const float nv = clampf((kin.mouse.y - box.y - grab) / travel, 0.0f, 1.0f) * max_offset;
+        if (std::fabs(nv - offset) > 0.01f) {
+            offset = nv;
+            if (ui->request_repaint) ui->request_repaint();
+        }
+    }
+    if (kin.released[0] && ui->active == sid) ui->active = 0;
+    return on_track;
+}
+
+// end_scroll() 与 scroll_bar() 共用交互、偏移钳制和淡出逻辑。
+struct ScrollbarDraw {
+    float offset = 0.0f;
+    bool  need_frame = false;   // 淡出中途，需要下一帧继续推进
+};
+
+// external_offset：偏移不在 flags[id] 的控件（textarea 的 tscroll）显式传入。
+// keyboard_focus：滚动条是否单独成为 Tab 焦点；textarea 的焦点属于正文，不另设。
+inline ScrollbarDraw scrollbar_draw(Ui& ui, uint64_t id, const Rect& box, float max_offset,
+                                    float* external_offset = nullptr, bool keyboard_focus = true) {
+    Ui::Impl* im = ui.impl;
+    ScrollbarDraw out;
+    float& off = external_offset ? *external_offset : im->flags[id];
+    off = clampf(off, 0.0f, max_offset);
+    bool focused = false;
+    const uint64_t focus_id = scrollbar_slot(id, "scrollfocus");
+    const Rect track = scrollbar_geom(box, off, max_offset).track;
+    if (keyboard_focus) {
+        if (!im->measure_on) interact(im, focus_id, track, true, false, true);
+        const Rect visible = im->clip_logic_on ? track.intersect(im->clip_logic_cur) : track;
+        focused = !visible.empty() && is_focused(im, focus_id) && !im->gate_blocked_here(visible);
+        if (focused && !im->input.ctrl() && !im->input.alt() && !im->input.super()
+            && !im->input.any_ctrl_key() && !im->input.any_alt_key()) {
+            const Input& keys = im->input;
+            const float page = std::max(44.0f, box.h * 0.85f);
+            float next = off + 44.0f * float(keys.key_times(KEY_DOWN) - keys.key_times(KEY_UP))
+                             + page * float(keys.key_times(KEY_PAGEDOWN) - keys.key_times(KEY_PAGEUP));
+            if (keys.key_hit(KEY_HOME)) next = 0.0f;
+            if (keys.key_hit(KEY_END)) next = max_offset;
+            next = clampf(next, 0.0f, max_offset);
+            if (next != off) {
+                off = next;
+                if (im->request_repaint) im->request_repaint();
+            }
+        }
+    }
+    const bool hot = scrollbar_interact(im, id, box, max_offset, off);
+    off = clampf(off, 0.0f, max_offset);
+    out.offset = off;
+
+    // "刚才滚过没有"：和上一帧的偏移比。滚轮、拖动、程序调用都算。
+    float& prev = im->flags[scrollbar_slot(id, "scrollprev")];
+    const bool moved = std::fabs(off - prev) > 0.01f;
+    prev = off;
+
+    const float a = std::max(scrollbar_alpha(im, id, hot, moved),
+                             focused && !im->focus_by_mouse ? 0.80f : 0.0f);
+    if (a <= 0.01f) return out;
+    const ScrollbarGeom g = scrollbar_geom(box, off, max_offset);
+    ui.fill_rect(g.thumb, ui.theme().scrollbar.scaled_alpha(a), 3.5f);
+    if (focused) paint_focus_ring(ui, g.thumb, 3.5f, ui.theme().focus_ring);
+    out.need_frame = (a < 0.79f);
+    return out;
+}
+} // namespace detail
+
 // -----------------------------------------------------------------------------
 //  textarea —— 多行文本框
 //  与 input 共享同一套编辑状态（impl->caret / sel_anchor），差别只在"坐标 <-> 码点"
-//  的换算要过一层行号。'\n' 硬换行，不做软换行；超出视口时内部纵向滚动。
+//  的换算要过一层行号。'\n' 硬换行，不做软换行；超出视口时内部纵向滚动，
+//  右侧叠一层与滚动区一致的 overlay 滚动条（滚轮、点击轨道、拖动滑块）。
 // -----------------------------------------------------------------------------
 bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
     if (!value) return false;
@@ -12752,18 +12910,6 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
     const float pady = st.pad_y >= 0.0f ? st.pad_y : 8.0f;
     const float fs   = st.font_size > 0.0f ? st.font_size : th.font_size;
     const float lh   = std::max(line_height(fs), fs * 1.15f);
-
-    detail::Interact in = detail::interact(impl, id, box, enabled);
-    bool focused = detail::editor_focused(impl, id, enabled);
-    if (focused && impl->gate_blocked_here(box)) {   // 同上：焦点也要被挡住
-        detail::drop_focus(impl);
-        focused = false;
-    }
-    if (in.hovered || focused) set_cursor(Cursor::IBeam);
-
-    bool changed = false;
-    if (focused && impl->input.pressed[0] && !in.hovered) { detail::drop_focus(impl); focused = false; }
-    if (in.pressed) { detail::grab_focus(impl, id); focused = true; }
 
     // ---- 切行 + 每行码点数 + 行首 caret 偏移 ----
     // 三者都只由全文决定，所以一起缓存：光标闪烁期间每帧都要重画，而大文档
@@ -12879,12 +13025,48 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
     float max_off  = std::max(0.0f, need_h - view_h);
     int   n_cp     = cp_base.back() + cps_n.back();
 
+    // 与通用滚动区同一套 overlay 滑块（视觉 7px / 热区 15px）。上下各让开
+    // 圆角，避免滑块压到输入框的描边。
+    const float scroll_inset = std::min(rad, box.h * 0.25f);
+    const Rect scroll_box(box.x, box.y + scroll_inset, box.w,
+                          std::max(1.0f, box.h - scroll_inset * 2.0f));
+    const uint64_t scroll_grab = detail::scrollbar_slot(id, "scrollgrab");
+
     // 触摸滑动时取消悬停，但仍按指针位置路由滚动；偏移在本帧绘制前生效。
     if (max_off > 0.0f && enabled && pointer_available()
         && box.contains(impl->input.mouse.x, impl->input.mouse.y)
         && std::fabs(impl->input.wheel) > 0.001f) {
         tscroll = impl->wheel_offset(id, tscroll, -impl->input.wheel * 40.0f, max_off);
     }
+    tscroll = detail::clampf(tscroll, 0.0f, max_off);
+
+    // textarea 的纵向滚动是内建的（偏移存在自己的 tscroll 里）。先于正文做
+    // overlay 滚动条命中：按下滑块/轨道时由滚动条占用本次按下，后面的文本
+    // 交互就不会再挪光标、抢焦点；滑块拖动和点轨道复用通用滚动条的算法。
+    // 同时把溢出的编辑框登记给外层滚动区：滚轮落在它身上时外层让路。
+    if (!impl->measure_on && enabled && max_off > 0.0f) {
+        impl->scroll_memo_next.push_back(
+            Impl::ScrollRectMemo{box, int(impl->scroll_stack.size())});
+        if (impl->input.pressed[0] || impl->active == scroll_grab)
+            detail::scrollbar_interact(impl, id, scroll_box, max_off, tscroll);
+    }
+
+    detail::Interact in = detail::interact(impl, id, box, enabled);
+    bool focused = detail::editor_focused(impl, id, enabled);
+    if (focused && impl->gate_blocked_here(box)) {   // 同上：焦点也要被挡住
+        detail::drop_focus(impl);
+        focused = false;
+    }
+    const Rect scroll_track = detail::scrollbar_geom(scroll_box, tscroll, max_off).track;
+    const bool over_scrollbar = enabled && max_off > 0.0f
+        && (impl->active == scroll_grab
+            || (pointer_available()
+                && scroll_track.contains(impl->input.mouse.x, impl->input.mouse.y)));
+    if ((in.hovered || focused) && !over_scrollbar) set_cursor(Cursor::IBeam);
+
+    bool changed = false;
+    if (focused && impl->input.pressed[0] && !in.hovered) { detail::drop_focus(impl); focused = false; }
+    if (in.pressed) { detail::grab_focus(impl, id); focused = true; }
 
     if (focused) {
         if (impl->caret > n_cp) impl->caret = n_cp;
@@ -12900,7 +13082,9 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
                                                  impl->input.mouse.x - (box.x + padx), fs, 400);
             return utf8_snap_grapheme(*value, to_caret(ln, col));
         };
-        if (impl->input.pressed[0] && in.hovered) {
+        // 只有正文真正拿到这次按下才移动光标；按在 overlay 滚动条上时
+        // 滚动条先取走了 press_taken，in.pressed 为 false。
+        if (in.pressed) {
             impl->caret = caret_at_mouse();
             if (impl->input.click_count >= 3) {
                 impl->sel_anchor = 0;
@@ -13152,6 +13336,10 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
     }
     tscroll = detail::clampf(tscroll, 0.0f, max_off);
 
+    const bool show_scrollbar = enabled && max_off > 0.0f;
+    // overlay 滚动条占用右侧槽位：出现时不把长行、选区、光标和 IME 画到滑块下面。
+    const float content_right = box.right() - (show_scrollbar ? std::max(padx, 12.0f) : padx);
+
     // ---------------- 绘制 ----------------
     const float t_hover = detail::animate_value(impl, id * 89u + 2u, (in.hovered && !focused) ? 1.0f : 0.0f, 18.0f);
     // 纯白底 + 顶部内阴影 + 极淡描边（同 input），焦点走 3px 光环而不是"边框染粗"
@@ -13186,9 +13374,11 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
         record->first = record->ops.size();
         record->viewport = impl->xf_phys(box);
         // 左右避开圆角。中间直边只需避开描边与偏移 1pt、宽 1.8pt 的内阴影。
+        // 溢出时把右侧滚动条槽位也让出，滑块不进入可平移的正文区域。
         const float side = std::max({rad + 1, bw + 1, 4.f});
+        const float right_side = show_scrollbar ? std::max(side, 10.0f) : side;
         record->interior = impl->xf_phys(Rect::from_ltrb(box.x + side, box.y + std::max(bw, 2.8f),
-            box.right() - side, box.bottom() - std::max(bw, 1.f)));
+            box.right() - right_side, box.bottom() - std::max(bw, 1.f)));
         record->scroll = impl->xf_len(tscroll);
     } else record = nullptr;
 
@@ -13212,13 +13402,18 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
             const int a = std::max(sf, base) - base;
             const int b = std::min(stt, base + n) - base;
             if (b > a) {
-                const float x0 = line_x(int(i), a);
-                const float x1 = line_x(int(i), b);
-                fill_rect(Rect(box.x + padx + x0, y, x1 - x0, lh), th.tint.with_alpha(52), 2.0f);
+                const float x0 = box.x + padx + line_x(int(i), a);
+                const float x1 = std::min(box.x + padx + line_x(int(i), b), content_right);
+                if (x1 > x0)
+                    fill_rect(Rect(x0, y, x1 - x0, lh), th.tint.with_alpha(52), 2.0f);
             }
             // 行尾的换行符也被选中时补一小段，不然"选中换行"看不出反馈
-            if (stt > base + n && sf <= base + n)
-                fill_rect(Rect(box.x + padx + line_x(int(i), n), y, 6.0f, lh), th.tint.with_alpha(52), 2.0f);
+            if (stt > base + n && sf <= base + n) {
+                const float x = box.x + padx + line_x(int(i), n);
+                const float w = std::min(6.0f, content_right - x);
+                if (w > 0.0f)
+                    fill_rect(Rect(x, y, w, lh), th.tint.with_alpha(52), 2.0f);
+            }
         }
     }
 
@@ -13239,20 +13434,32 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
         if (y + lh < box.y) continue;
         const std::string& text_line = (show_ph && i == 0) ? st.placeholder : lines[i];
         if (composing && int(i) == comp_lc.first) {
-            // 与 input 同理：正文前半 / 拼音（主色+下划线）/ 正文后半
+            // 与 input 同理：正文前半 / 拼音（主色+下划线）/ 正文后半；超出的
+            // 部分裁在滚动条槽位左侧，与普通行同一右边界。
             const std::vector<uint32_t> cps = utf8_codepoints(text_line);
             const size_t cut = size_t(detail::clampi(comp_lc.second, 0, int(cps.size())));
             const std::string before = utf8_from_codepoints(cps, 0, cut);
             const std::string after  = utf8_from_codepoints(cps, cut);
             const float bx = box.x + padx;
             const float bw = text_width(before, fs, 400);
-            draw_text(before, Rect(bx, y, std::max(bw, 1.0f), lh), fg, ts);
-            draw_text(impl->ime_comp, Rect(bx + bw, y, comp_w + 2.0f, lh), th.tint, ts);
-            fill_rect(Rect(bx + bw, y + lh * 0.78f, comp_w, 1.0f),
-                      th.tint.with_alpha(170), 0.0f);
-            draw_text(after, Rect(bx + bw + comp_w, y, std::max(box.w, 1.0f), lh), fg, ts);
+            if (content_right > bx) {
+                draw_text(before, Rect(bx, y, std::min(std::max(bw, 1.0f), content_right - bx), lh),
+                          fg, ts);
+                const float comp_x = bx + bw;
+                const float comp_room = content_right - comp_x;
+                if (comp_room > 0.0f) {
+                    draw_text(impl->ime_comp, Rect(comp_x, y, std::min(comp_w + 2.0f, comp_room), lh),
+                              th.tint, ts);
+                    fill_rect(Rect(comp_x, y + lh * 0.78f, std::min(comp_w, comp_room), 1.0f),
+                              th.tint.with_alpha(170), 0.0f);
+                }
+                const float after_x = comp_x + comp_w;
+                if (content_right > after_x)
+                    draw_text(after, Rect(after_x, y, content_right - after_x, lh), fg, ts);
+            }
         } else if (text_line != "\r") {
-            draw_text(text_line, Rect(box.x + padx, y, std::max(box.w - padx * 2.0f, 1.0f), lh), fg, ts);
+            draw_text(text_line, Rect(box.x + padx, y,
+                                      std::max(content_right - (box.x + padx), 1.0f), lh), fg, ts);
         }
     }
 
@@ -13262,23 +13469,28 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
         const float cx = box.x + padx + line_x(lc.first, lc.second)
                        + (composing && lc.first == comp_lc.first ? comp_w : 0.0f);
         float cy = box.y + pady + lh * float(lc.first) - tscroll;
-        if (std::fmod(impl->caret_blink, 1.06f) < 0.62f) {
-            if (cy + lh > box.y && cy < box.bottom())
-                fill_rect(Rect(cx, cy + lh * 0.06f, 1.4f, lh * 0.88f), th.label, 0.7f);
-        }
-        if (cy + lh > box.y && cy < box.bottom()) impl->schedule_caret();
+        const bool row_visible = cy + lh > box.y && cy < box.bottom();
+        if (row_visible && cx < content_right && std::fmod(impl->caret_blink, 1.06f) < 0.62f)
+            fill_rect(Rect(cx, cy + lh * 0.06f, std::min(1.4f, content_right - cx), lh * 0.88f),
+                      th.label, 0.7f);
+        if (row_visible) impl->schedule_caret();
         if (impl->ime_pos) {
             if (impl->ime_content_type) impl->ime_content_type(false, true);
             // 光标滚出可视区时把 IME 钉在最近的那一行，别让它飞到框外
             const float iy = detail::clampf(cy, box.y, std::max(box.y, box.bottom() - lh));
-            const Rect pb = impl->phys(Rect(cx, iy, 1.0f, lh));
+            const Rect pb = impl->phys(Rect(std::min(cx, content_right), iy, 1.0f, lh));
             impl->ime_pos(pb.x, pb.y, pb.bottom());
         }
     }
 
+    if (record) record->last = record->ops.size();
+    if (show_scrollbar && !impl->measure_on) {
+        const detail::ScrollbarDraw sb =
+            detail::scrollbar_draw(*this, id, scroll_box, max_off, &tscroll, false);
+        if (sb.need_frame) request_frame_in(1.0f / 60.0f);
+    }
     pop_clip();
 
-    if (record) record->last = record->ops.size();
     if (focused) detail::paint_focus_ring(*this, box, rad, th.focus_ring, true);
     if (record) record->after_ring = record->ops.size();
     return changed;
@@ -15737,135 +15949,6 @@ bool Ui::split_pane(float* ratio, const Rect& box, Rect* first, Rect* second,
 //  行数 × 行高，然后按可见区间挑着调用回调。所以偏移只存一份（按 box 记忆），
 //  滚动条、裁剪、滚轮都只有一套 —— 不会出现"两个滚动区各自记位置"的怪事。
 // =============================================================================
-namespace detail {
-// 滚动条几何。视觉上只有 7px 宽（macOS 的 overlay 滑块），热区给到 15px ——
-// 7px 是画给人看的，不是点得中的尺寸。
-struct ScrollbarGeom {
-    Rect track;     // 命中区（右侧 15px 竖条）
-    Rect thumb;     // 滑块（7px 宽，距右边缘 2.5px）
-    float travel;   // 滑块可移动的行程 = box.h - thumb.h
-};
-
-inline ScrollbarGeom scrollbar_geom(const Rect& box, float offset, float max_offset) {
-    ScrollbarGeom g;
-    g.track = Rect(box.right() - 15.0f, box.y, 15.0f, box.h);
-    const float mo = std::max(max_offset, 0.0f);
-    const float thumb_h = std::min(box.h, std::max(28.0f, box.h * (box.h / (box.h + mo))));
-    const float t = mo > 0.0f ? clampf(offset / mo, 0.0f, 1.0f) : 0.0f;
-    g.thumb = Rect(box.right() - 9.5f, box.y + (box.h - thumb_h) * t, 7.0f, thumb_h);
-    g.travel = std::max(box.h - thumb_h, 0.0f);
-    return g;
-}
-
-// Overlay 滚动条在滚动或悬停时出现，停手 0.9 秒后淡出。
-// 激活时刻、上次偏移和拖动抓点均从滚动区 id 派生，统一状态归属。
-inline uint64_t scrollbar_slot(uint64_t id, const char* kind) {
-    return hash_combine(id, hash_string(kind));
-}
-
-inline float scrollbar_alpha(Ui::Impl* ui, uint64_t id, bool hot, bool moved) {
-    float& act = ui->flags[scrollbar_slot(id, "scrollact")];
-    if (hot || moved) act = ui->clock;
-    if (act <= 0.0f) return 0.0f;                 // 还没滚过：一帧都不画
-    const float age = ui->clock - act;
-    if (hot) return 0.80f;
-    if (age >= 0.9f) return 0.0f;
-    return 0.62f * (1.0f - clampf(age / 0.9f, 0.0f, 1.0f));
-}
-
-// 滚动条交互：按下滑块 → 拖动；按下轨道 → 滑块中心跳到点击处（Windows 传统行为，
-// 比"翻一页"更好预测，也少一次点击）。拖动时鼠标可以离开视口 —— 后端已经
-// SetCapture，down[0] 仍然成立。返回鼠标是否在热区上（用来加深颜色）。
-inline bool scrollbar_interact(Ui::Impl* ui, uint64_t id, const Rect& box, float max_offset, float& offset) {
-    if (ui->measure_on) return false;
-    const ScrollbarGeom g = scrollbar_geom(box, offset, max_offset);
-    const Input& kin = ui->input;
-    const uint64_t sid = scrollbar_slot(id, "scrollgrab");
-    const bool clipped_out = ui->clip_logic_on && g.track.intersect(ui->clip_logic_cur).empty();
-    if (ui->gate_blocked_pointer() || clipped_out) {
-        if (ui->active == sid && ui->active_scope_id == ui->state_scope_id) ui->active = 0;
-        return false;
-    }
-    const bool on_track = kin.pointer_hover && !kin.touch_scrolling && g.track.contains(kin.mouse.x, kin.mouse.y)
-        && !ui->clip_excludes(kin.mouse.x, kin.mouse.y);
-    ui->hover_region(g.track);        // 悬停要变亮，时钟靠帧推进
-
-    float& grab = ui->flags[sid];       // 按下时鼠标在滑块内的相对位置
-    const float travel = std::max(g.travel, 1.0f);
-
-    if (kin.pressed[0] && on_track && !ui->press_taken && ui->active == 0) {
-        ui->press_taken = true;
-        ui->active = sid;
-        ui->active_scope_id = ui->state_scope_id;
-        if (g.thumb.contains(kin.mouse.x, kin.mouse.y)) {
-            grab = kin.mouse.y - g.thumb.y;
-        } else {
-            grab = g.thumb.h * 0.5f;
-            offset = clampf((kin.mouse.y - box.y - grab) / travel, 0.0f, 1.0f) * max_offset;
-            if (ui->request_repaint) ui->request_repaint();
-        }
-    }
-    if (ui->active == sid && kin.down[0]) {
-        const float nv = clampf((kin.mouse.y - box.y - grab) / travel, 0.0f, 1.0f) * max_offset;
-        if (std::fabs(nv - offset) > 0.01f) {
-            offset = nv;
-            if (ui->request_repaint) ui->request_repaint();
-        }
-    }
-    if (kin.released[0] && ui->active == sid) ui->active = 0;
-    return on_track;
-}
-
-// end_scroll() 与 scroll_bar() 共用交互、偏移钳制和淡出逻辑。
-struct ScrollbarDraw {
-    float offset = 0.0f;
-    bool  need_frame = false;   // 淡出中途，需要下一帧继续推进
-};
-
-inline ScrollbarDraw scrollbar_draw(Ui& ui, uint64_t id, const Rect& box, float max_offset) {
-    Ui::Impl* im = ui.impl;
-    ScrollbarDraw out;
-    float& off = im->flags[id];
-    off = clampf(off, 0.0f, max_offset);
-    const uint64_t focus_id = scrollbar_slot(id, "scrollfocus");
-    const Rect track = scrollbar_geom(box, off, max_offset).track;
-    if (!im->measure_on) interact(im, focus_id, track, true, false, true);
-    const Rect visible = im->clip_logic_on ? track.intersect(im->clip_logic_cur) : track;
-    const bool focused = !visible.empty() && is_focused(im, focus_id) && !im->gate_blocked_here(visible);
-    if (focused && !im->input.ctrl() && !im->input.alt() && !im->input.super()
-        && !im->input.any_ctrl_key() && !im->input.any_alt_key()) {
-        const Input& keys = im->input;
-        const float page = std::max(44.0f, box.h * 0.85f);
-        float next = off + 44.0f * float(keys.key_times(KEY_DOWN) - keys.key_times(KEY_UP))
-                         + page * float(keys.key_times(KEY_PAGEDOWN) - keys.key_times(KEY_PAGEUP));
-        if (keys.key_hit(KEY_HOME)) next = 0.0f;
-        if (keys.key_hit(KEY_END)) next = max_offset;
-        next = clampf(next, 0.0f, max_offset);
-        if (next != off) {
-            off = next;
-            if (im->request_repaint) im->request_repaint();
-        }
-    }
-    const bool hot = scrollbar_interact(im, id, box, max_offset, off);
-    off = clampf(off, 0.0f, max_offset);
-    out.offset = off;
-
-    // "刚才滚过没有"：和上一帧的偏移比。滚轮、拖动、程序调用都算。
-    float& prev = im->flags[scrollbar_slot(id, "scrollprev")];
-    const bool moved = std::fabs(off - prev) > 0.01f;
-    prev = off;
-
-    const float a = std::max(scrollbar_alpha(im, id, hot, moved),
-                             focused && !im->focus_by_mouse ? 0.80f : 0.0f);
-    if (a <= 0.01f) return out;
-    const ScrollbarGeom g = scrollbar_geom(box, off, max_offset);
-    ui.fill_rect(g.thumb, ui.theme().scrollbar.scaled_alpha(a), 3.5f);
-    if (focused) paint_focus_ring(ui, g.thumb, 3.5f, ui.theme().focus_ring);
-    out.need_frame = (a < 0.79f);
-    return out;
-}
-} // namespace detail
-
 ScrollScope Ui::scroll(const Rect& box, float content_h) {
     // 测量模式：滚动区按**视口**占高度（内容多高跟布局无关，那是滚动条的事）
     if (impl->measure_on) impl->measure_add(box);
