@@ -8637,7 +8637,8 @@ void Ui::begin_frame(float w, float h, float dt, float dpi) {
     impl->next_hot_rect = Rect{};
     impl->next_region_hit = false;
     impl->hit_rects_next.clear();
-    // 滚轮归属用的滚动区快照：上一帧收集完的搬到 scroll_memo，本帧重新收集。
+    // 滚轮归属用的滚动区快照：通用 scroll() 与可溢出的 textarea 都会登记；
+    // 上一帧收集完的搬到 scroll_memo，本帧重新收集。
     impl->scroll_memo.swap(impl->scroll_memo_next);
     impl->scroll_memo_next.clear();
     impl->clips.clear();
@@ -12877,6 +12878,12 @@ bool Ui::textarea(std::string* value, const Rect& box, const Style& st) {
     float need_h   = lh * float(lines.size());
     float max_off  = std::max(0.0f, need_h - view_h);
     int   n_cp     = cp_base.back() + cps_n.back();
+
+    // textarea 也是滚动区，只是偏移不走通用 ScrollScope。把可滚动的矩形按
+    // 当前嵌套深度登记进滚轮归属快照，外层通用滚动区下一帧才会在指针落到
+    // 这里时让路；内容不再溢出时不登记，滚轮重新交给外层。
+    if (enabled && max_off > 0.0f && !impl->measure_on)
+        impl->scroll_memo_next.push_back(Impl::ScrollRectMemo{box, int(impl->scroll_stack.size())});
 
     // 触摸滑动时取消悬停，但仍按指针位置路由滚动；偏移在本帧绘制前生效。
     if (max_off > 0.0f && enabled && pointer_available()

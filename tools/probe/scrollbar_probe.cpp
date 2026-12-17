@@ -349,6 +349,56 @@ int main() {
         check(offset < before_wheel, "S25 指针位于 textarea 滚动条上时滚轮仍生效");
     }
 
+    // ---------------------------------------------------------------- textarea 嵌在外层滚动区
+    {
+        Surface nested(480, 360);
+        Harness h(&nested);
+        auto& ui = h.ui;
+        const aino::Rect outer(10, 10, 460, 340);
+        const aino::Rect box(50, 60, 280, 130);
+        std::string text;
+        for (int i = 0; i < 80; ++i) {
+            if (i) text += '\n';
+            text += "nested line " + std::to_string(i);
+        }
+        const uint64_t id = ui.impl->widget_id("textarea", box, 0, 378);
+        auto frame = [&](float mx, float my, float wheel) {
+            ui.impl->input = aino::Input{};
+            ui.impl->input.mouse = {mx, my};
+            ui.impl->input.wheel = wheel;
+            ui.begin_frame(480, 360, 1.0f / 60.0f, 1.0f);
+            auto sc = ui.scroll(outer, 1600.0f);
+            const float outer_off = sc.offset;
+            ui.textarea(&text, box, aino::Style().id(378).font(14));
+            ui.end_frame();
+            return outer_off;
+        };
+        const float& inner = ui.impl->flags[id * 89u + 1u];
+        frame(box.cx(), box.cy(), 0.0f);                    // 收集本帧的嵌套滚动区
+        for (int i = 0; i < 2; ++i)
+            frame(box.cx(), box.cy(), -2.0f);               // 指针在 textarea 里
+        check(inner > 0.0f, "S26 嵌套时 textarea 自己滚",
+              "inner=" + std::to_string(inner));
+        check(frame(box.cx(), box.cy(), 0.0f) == 0.0f,
+              "S27 指针在 textarea 里滚轮时外层内容区不动");
+
+        const float inner_before = inner;
+        float outer_off = 0.0f;
+        for (int i = 0; i < 2; ++i)
+            outer_off = frame(400.0f, 300.0f, -2.0f);       // 指针移到外层空白处
+        check(outer_off > 0.0f && inner == inner_before,
+              "S28 指针在外层空白处时只滚外层，textarea 不动",
+              "outer=" + std::to_string(outer_off) + " inner=" + std::to_string(inner));
+
+        // 不再溢出时不能继续替外层截走滚轮。
+        text = "short\ntext";
+        const float outer_before_short = frame(box.cx(), box.cy(), 0.0f);
+        outer_off = frame(box.cx(), box.cy(), -2.0f);
+        check(inner == 0.0f && outer_off > outer_before_short,
+              "S29 textarea 内容不再溢出后，滚轮重新交给外层",
+              "outer=" + std::to_string(outer_before_short) + "->" + std::to_string(outer_off));
+    }
+
     std::printf("\n%d passed, %d failed\n", g_pass, g_fail);
     std::printf("[scrollbar] verdict: %s\n", g_fail == 0 ? "PASS" : "FAIL");
     return g_fail == 0 ? 0 : 1;
