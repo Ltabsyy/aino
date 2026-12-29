@@ -11890,42 +11890,55 @@ bool Ui::input(std::string* value, const Rect& box, const Style& st) {
     const float rad  = st.radius >= 0.0f ? st.radius : th.radius;      // macOS 27 Medium 圆角 6
     const float pad  = st.pad_x >= 0.0f ? st.pad_x : 8.0f;             // Fields/Inset - Left = 8
     const float fs   = st.font_size > 0.0f ? st.font_size : th.font_size;
-    auto display = [&](const std::string& text) {
-        if (!st.password) return text;
+    auto mask = [](const std::string& text) {
         std::string masked;
         const int count = utf8_count(text);
+        masked.reserve(size_t(count) * 3);
         for (int i = 0; i < count; ++i) masked += "•";
         return masked;
     };
     // 非密码框直接引用调用方的串：这个函数每帧都跑，按值接一份等于每帧复制
     // 整段文本（长输入 / 大段粘贴时很可观）。密码框才需要一份打码副本。
-    const std::string masked = st.password ? display(*value) : std::string();
-    const std::string& hit_text = st.password ? masked : *value;
+    std::string masked = st.password ? mask(*value) : std::string();
+    const std::string& displayed = st.password ? masked : *value;
+    const std::string masked_comp = focused && st.password ? mask(impl->ime_comp) : std::string();
+    const std::string& composition = st.password ? masked_comp : impl->ime_comp;
     const float avail = std::max(box.w - pad * 2.0f, 1.0f);
+    const Rect viewport(box.x + pad, box.y, avail, box.h);
+    // 点击命中的是上一帧看到的内容。每个框独立保存偏移，失焦后不跟随别的框的光标。
+    const uint64_t scroll_id = id * 31u + 8u;
+    const float* saved_scroll = impl->flags.peek(scroll_id);
+    const float previous_scroll = saved_scroll ? *saved_scroll : 0.0f;
 
     if (focused) {
         // 光标定位（单击 / 拖拽 / 双击选词 / 三击全选 / Shift 扩选）
+        auto pointer_caret = [&] {
+            float lx = impl->input.mouse.x - viewport.x + previous_scroll;
+            if (!composition.empty()) {
+                // 预编辑串尚未写入 value，串内点击映射到插入点，后面的点击扣除串宽。
+                const float start = text_width(displayed.substr(0, utf8_byte_offset(displayed, impl->caret)), fs, 400);
+                const float width = text_width(composition, fs, 400);
+                if (lx > start) lx = std::max(start, lx - width);
+            }
+            return utf8_snap_grapheme(*value, detail::caret_from_x(*this, displayed, lx, fs, 400));
+        };
         if (impl->input.pressed[0] && in.hovered) {
-            const float lx = impl->input.mouse.x - (box.x + pad);
-            impl->caret = utf8_snap_grapheme(*value, detail::caret_from_x(*this, hit_text, lx, fs, 400));
-            const std::vector<uint32_t> cps = utf8_codepoints(*value);
+            impl->caret = pointer_caret();
             if (impl->input.click_count >= 3) {
                 impl->sel_anchor = 0;
-                impl->caret = int(cps.size());
+                impl->caret = utf8_count(*value);
             } else if (impl->input.click_count == 2) {
                 int a = 0, b = 0;
-                detail::word_span(cps, impl->caret, &a, &b);
+                detail::word_span(utf8_codepoints(*value), impl->caret, &a, &b);
                 impl->sel_anchor = utf8_snap_grapheme(*value, a);
                 impl->caret = utf8_snap_grapheme(*value, b, true);
             } else if (!impl->input.shift()) {
                 impl->sel_anchor = -1;
             }
             impl->flags[id * 31u + 7u] = float(impl->caret);   // 拖选锚点
-        }
-        if (impl->input.down[0] && in.hovered && impl->active == id) {
-            const float lx = impl->input.mouse.x - (box.x + pad);
+        } else if (impl->input.down[0] && in.hovered && impl->active == id) {
             const int before = impl->caret;
-            impl->caret = utf8_snap_grapheme(*value, detail::caret_from_x(*this, hit_text, lx, fs, 400));
+            impl->caret = pointer_caret();
             if (impl->caret != before && impl->sel_anchor < 0)
                 impl->sel_anchor = int(impl->flags[id * 31u + 7u]);
         }
@@ -12163,37 +12176,54 @@ bool Ui::input(std::string* value, const Rect& box, const Style& st) {
     // !show_placeholder 就等于"空输入框永远不显示拼音"，正是用户截图那一幕。
     const bool composing = focused && !impl->ime_comp.empty();
     const bool show_placeholder = value->empty() && !st.placeholder.empty() && !composing;
-    const std::string displayed = display(*value);
-    const std::string composition = display(impl->ime_comp);
-    const float tw = text_width(displayed, fs, 400);
+    if (changed && st.password) masked = mask(*value);
     const std::string& shown = show_placeholder ? st.placeholder : displayed;
 
+    // 组字时按实际绘制的三段量宽，普通输入在行尾复用整行宽度。
+    const size_t cut = focused ? utf8_byte_offset(displayed, impl->caret) : 0;
+    const std::string before = composing ? displayed.substr(0, cut) : std::string();
+    const std::string after = composing ? displayed.substr(cut) : std::string();
     const float comp_w = composing ? text_width(composition, fs, 400) : 0.0f;
-    const float shown_w = (show_placeholder ? text_width(st.placeholder, fs, 400) : tw) + comp_w;
+    const float after_w = composing ? text_width(after, fs, 400) : 0.0f;
+    const float text_w = text_width(composing ? before : displayed, fs, 400);
+    const float line_w = text_w + comp_w + after_w;
+    float before_w = focused ? text_w : 0.0f;
+    if (focused && !composing && cut != displayed.size())
+        before_w = text_width(displayed.substr(0, cut), fs, 400);
+    const float caret_offset = before_w + comp_w;
 
-    // 水平滚动：保证光标可见（组字串也算进宽度，否则打长拼音时会被框边切掉）
-    float scroll = 0.0f;
-    if (shown_w > avail) {
-        float caret_x = text_width(utf8_from_codepoints(utf8_codepoints(displayed), 0, size_t(impl->caret)), fs, 400) + comp_w;
-        if (caret_x - scroll > avail) scroll = caret_x - avail;
-        if (caret_x - scroll < 0.0f) scroll = caret_x;
-        scroll = detail::clampf(scroll, 0.0f, std::max(0.0f, shown_w - avail));
+    // 视口固定在内边距之间，只平移内容。光标在视口内移动时保持原偏移。
+    const float caret_w = 1.4f;
+    const float span = std::max(0.0f, avail - caret_w);
+    float scroll = previous_scroll;
+    if (focused) scroll = detail::clampf(scroll, caret_offset - span, caret_offset);
+    scroll = detail::clampf(scroll, 0.0f, std::max(0.0f, line_w - span));
+    if (scroll != previous_scroll && !impl->measure_on) {
+        if (scroll > 0.0f) impl->flags[scroll_id] = scroll;
+        else impl->flags.erase(scroll_id);
     }
 
-    Rect text_box(box.x + pad - scroll, box.y, std::max(box.w - pad * 2.0f, 1.0f), box.h);
+    const float origin = viewport.x - scroll;
+    const float caret_x = origin + caret_offset;
     Style ts;
     ts.font_size = fs;
     ts.font_weight = 400;
     ts.align = Align::Left;
     ts.valign = VAlign::Middle;
-    push_clip(box);   // 文本与选区都不得溢出输入框
+    push_clip(viewport.intersect(box));
 
-    if (focused && impl->sel_anchor >= 0) {
-        int sf = std::min(impl->caret, impl->sel_anchor), stt = std::max(impl->caret, impl->sel_anchor);
-        std::vector<uint32_t> cps = utf8_codepoints(displayed);
-        float x0 = text_width(utf8_from_codepoints(cps, 0, size_t(sf)), fs, 400);
-        float x1 = text_width(utf8_from_codepoints(cps, 0, size_t(stt)), fs, 400);
-        fill_rect(Rect(box.x + pad + x0 - scroll, box.cy() - fs * 0.72f, x1 - x0, fs * 1.44f),
+    if (focused && impl->sel_anchor >= 0 && impl->sel_anchor != impl->caret) {
+        const size_t anchor = utf8_byte_offset(displayed, impl->sel_anchor);
+        float x0, x1;
+        if (anchor < cut) {
+            x0 = text_width(displayed.substr(0, anchor), fs, 400);
+            x1 = before_w;
+        } else {
+            x0 = caret_offset;
+            x1 = composing ? caret_offset + text_width(after.substr(0, anchor - cut), fs, 400)
+                           : text_width(displayed.substr(0, anchor), fs, 400);
+        }
+        fill_rect(Rect(origin + x0, box.cy() - fs * 0.72f, x1 - x0, fs * 1.44f),
                   th.tint.with_alpha(52), 2.0f);
     }
 
@@ -12204,31 +12234,21 @@ bool Ui::input(std::string* value, const Rect& box, const Style& st) {
     if (composing) {
         // 分三段画：正文前半 / 预编辑串（主色 + 下划线）/ 正文后半。
         // 只在组字期间分段，平时还是一次 draw_text —— 不拖慢常规输入。
-        const std::vector<uint32_t> cps = utf8_codepoints(displayed);
-        const size_t cut = size_t(detail::clampi(impl->caret, 0, int(cps.size())));
-        const std::string before = utf8_from_codepoints(cps, 0, cut);
-        const std::string after  = utf8_from_codepoints(cps, cut);
-        const float bx = box.x + pad - scroll;
-        const float bw = text_width(before, fs, 400);
-        draw_text(before, Rect(bx, box.y, std::max(bw, 1.0f), box.h), fg, ts);
-        draw_text(composition, Rect(bx + bw, box.y, comp_w + 2.0f, box.h), th.tint, ts);
-        fill_rect(Rect(bx + bw, box.cy() + fs * 0.60f, comp_w, 1.0f),
+        const float comp_x = origin + before_w;
+        draw_text(before, Rect(origin, box.y, std::max(before_w, 1.0f), box.h), fg, ts);
+        draw_text(composition, Rect(comp_x, box.y, comp_w + 2.0f, box.h), th.tint, ts);
+        fill_rect(Rect(comp_x, box.cy() + fs * 0.60f, comp_w, 1.0f),
                   th.tint.with_alpha(170), 0.0f);
-        draw_text(after, Rect(bx + bw + comp_w, box.y, std::max(box.w, 1.0f), box.h), fg, ts);
+        draw_text(after, Rect(caret_x, box.y, std::max(avail, after_w), box.h), fg, ts);
     } else {
-        draw_text(shown, text_box, fg, ts);
+        // draw_text 还会按布局框裁剪，布局宽度必须容纳整行，不能跟着视口一起左移。
+        draw_text(shown, Rect(origin, box.y, std::max(avail, line_w), box.h), fg, ts);
     }
 
     // 光标位置（不管闪不闪都要算：IME 的组合窗/候选窗跟着它走）
-    float caret_x = box.x + pad;
-    {
-        std::vector<uint32_t> cps = utf8_codepoints(displayed);
-        float cx = text_width(utf8_from_codepoints(cps, 0, size_t(impl->caret)), fs, 400);
-        caret_x = detail::clampf(box.x + pad + cx - scroll + comp_w, box.x + pad - 1.0f, box.right() - pad);
-    }
     if (focused && std::fmod(impl->caret_blink, 1.06f) < 0.62f) {
         float ch = fs * 1.15f;
-        fill_rect(Rect(caret_x, box.cy() - ch * 0.5f, 1.4f, ch), th.label, 0.7f);
+        fill_rect(Rect(caret_x, box.cy() - ch * 0.5f, caret_w, ch), th.label, 0.7f);
     }
     if (focused) impl->schedule_caret();
     // 输入法：把拼音串钉在输入框下沿、候选框再往下一点。

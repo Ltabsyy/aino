@@ -386,6 +386,43 @@ static void test_caret_layout() {
     h.ui.end_frame();
 }
 
+static void test_scrolled_input() {
+    Surface sf(320, 100);
+    Harness h(&sf);
+    auto& ui = h.ui;
+    const aino::Rect box(10, 10, 180, 30);
+    std::string value(100, 'W');
+    const auto style = aino::Style().id(908).font(13).color(aino::Color(255, 0, 0));
+    float caret_x = 0;
+    ui.impl->ime_pos = [&](float x, float, float) { caret_x = x; };
+    auto draw = [&] {
+        ui.clear(aino::Color::white());
+        ui.input(&value, box, style);
+        GdiFlush();
+    };
+    h.frame(0, 0, [&] {
+        aino::detail::grab_focus(ui.impl, ui.impl->widget_id("input", box, 0, style.identity));
+        ui.impl->caret = int(value.size());
+        draw();
+    });
+    // 只数红色字形，排除光标和焦点环。框右半边必须有墨迹，左右内边距必须留空。
+    int rightmost = -1, leftmost = sf.w;
+    for (int y = 10; y < 40; ++y) for (int x = 10; x < 190; ++x) {
+        const auto* p = sf.cv.px + y * sf.cv.stride + x * 4;
+        if (p[aino::detail::CH_R] > p[aino::detail::CH_G] + 80) {
+            leftmost = std::min(leftmost, x);
+            rightmost = std::max(rightmost, x);
+        }
+    }
+    check(leftmost >= 18 && rightmost >= 165 && rightmost < 182, "长输入滚动后末尾可见，墨迹不越过内边距");
+    const float click_x = caret_x - ui.text_width("WWWW", 13, 400);
+    h.frame(click_x, box.cy(), [&] {
+        ui.impl->input.pressed[0] = ui.impl->input.down[0] = true;
+        draw();
+    });
+    check(ui.impl->caret == 96 && std::fabs(caret_x - click_x) < 1.0f, "滚动后点击按可见文字定位，视口不跳动");
+}
+
 int main() {
     std::printf("=== 测量模式 / 滚轮归属 ===\n");
     test_measure_no_pixels();
@@ -394,6 +431,7 @@ int main() {
     test_measure_clips();
     test_focused_edit_boundaries();
     test_caret_layout();
+    test_scrolled_input();
     std::printf("\n=== 通过 %d 项，失败 %d 项 ===\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
