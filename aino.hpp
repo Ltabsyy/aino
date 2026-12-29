@@ -3863,6 +3863,7 @@ extern char** environ;
 #include <unordered_set>
 #include <map>
 #include <type_traits>
+#include <variant>
 #include <deque>
 #include <memory>
 #include <fstream>
@@ -5010,6 +5011,44 @@ struct Canvas {
             std::memcpy(px + size_t(y) * size_t(stride), row0, row_bytes);
     }};
 
+// 已裁剪的恒覆盖区间。保留 blend 的浮点舍入顺序，不能换用 blend_row 的定点 alpha。
+inline void blend_solid_span(Canvas& cv, int y, int x0, int x1, const Color& c, float coverage) {
+    const float sa = (float(c.a) * (1.f / 255.f)) * coverage;
+    if (sa <= .0015f || x1 <= x0) return;
+    if (sa >= .9985f) { cv.fill_row_fast(y, x0, x1, c); return; }
+    const float inv = 1.f - sa;
+    auto mix = [&](uint8_t* p) {
+        p[CH_R] = uint8_t(c.r * sa + p[CH_R] * inv + .5f);
+        p[CH_G] = uint8_t(c.g * sa + p[CH_G] * inv + .5f);
+        p[CH_B] = uint8_t(c.b * sa + p[CH_B] * inv + .5f);
+        p[CH_A] = 255;
+    };
+    uint8_t* p = cv.px + size_t(y) * cv.stride + size_t(x0) * 4;
+    int n = x1 - x0;
+#if defined(AINO_CPU_SSE2)
+    // 卡片和弹窗经常落在纯色背景上。逐块验证，非纯色块仍逐像素混合。
+    for (; n >= 16; n -= 16, p += 64) {
+        const auto* src = reinterpret_cast<const __m128i*>(p);
+        const __m128i a = _mm_loadu_si128(src);
+        const __m128i first = _mm_shuffle_epi32(a, 0);
+        const __m128i diff = _mm_or_si128(
+            _mm_or_si128(_mm_xor_si128(first, a), _mm_xor_si128(first, _mm_loadu_si128(src + 1))),
+            _mm_or_si128(_mm_xor_si128(first, _mm_loadu_si128(src + 2)),
+                         _mm_xor_si128(first, _mm_loadu_si128(src + 3))));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(diff, _mm_setzero_si128())) == 0xffff) {
+            mix(p);
+            int pixel;
+            std::memcpy(&pixel, p, 4);
+            const __m128i result = _mm_set1_epi32(pixel);
+            for (int i = 0; i < 4; ++i) _mm_storeu_si128(reinterpret_cast<__m128i*>(p) + i, result);
+        } else {
+            for (int i = 0; i < 16; ++i) mix(p + 4 * i);
+        }
+    }
+#endif
+    for (; n > 0; --n, p += 4) mix(p);
+}
+
 // --- 圆角矩形在给定 y 处的横跨区间 -------------------------------------------
 struct Span { float xl, xr; };
 
@@ -5216,20 +5255,29 @@ inline void raster_rrect_paint(Canvas& cv, const Rect& r, const RowPaint& paint,
     if (y1 <= y0) return;
     // 半径按短边折半，和 rr_span 内部一致；先算好才能推出"必定被覆盖"的内区
     const RRectGeo geo = make_rrgeo(r, rad, smooth);
+    const float corner = geo.smooth ? geo.p : geo.rad;
+    const float left = std::max(geo.x0, float(clip_x0)), right = std::min(geo.x1, float(clip_x1));
+    const bool straight = std::ceil(left) == left && std::floor(right) == right && right > left;
     for (int py = y0; py < y1; ++py) {
         const Color c = paint.at(float(py));
         if (c.a == 0) continue;
+        // 首尾采样点都在直边内时，四条扫描线完全相同，整数边界也没有水平半像素。
+        if (straight && float(py) + .125f >= geo.y0 + corner && float(py) + .875f <= geo.y1 - corner) {
+            cv.fill_row_opaque(py, int(left), int(right), c);
+            continue;
+        }
         float xls[AINO_SS], xrs[AINO_SS];
         float mn = 1e9f, mx = -1e9f;
         float inl = -1e9f, inr = 1e9f;      // 4 条子采样线都覆盖到的区间
-        bool all_inside = true;             // 4 条子采样线是否都落在矩形内
+        int samples = 0;
         for (int s = 0; s < AINO_SS; ++s) {
             float sy = float(py) + (float(s) + 0.5f) / float(AINO_SS);
             Span sp = rr_span(sy, geo);
             xls[s] = sp.xl; xrs[s] = sp.xr;
             // rr_span 对"行在矩形外"返回空哨兵 (xl=1, xr=0)。哨兵会把
             // min/max 带偏，所以必须用「是否真落在矩形内」显式判定。
-            if (!(sp.xr > sp.xl)) all_inside = false;
+            if (!(sp.xr > sp.xl)) continue;
+            ++samples;
             if (sp.xl < mn) mn = sp.xl;
             if (sp.xr > mx) mx = sp.xr;
             if (sp.xl > inl) inl = sp.xl;
@@ -5240,17 +5288,16 @@ inline void raster_rrect_paint(Canvas& cv, const Rect& r, const RowPaint& paint,
         int px1 = std::min(int(std::ceil(mx)), clip_x1);
         if (px1 <= px0) continue;
 
-        // ---- 实心内区：整段覆盖率恒为 1，整行快填 ----
-        // 只有在 4 条子采样线都真落在矩形内时，[ceil(inl), floor(inr)) 才必定
-        // 被完整覆盖；有任何一条在外（顶/底边缘行）就不能走这条快路径。
-        // 这一条几乎吃掉了所有面积（面板/卡片内部、radius=0 的普通矩形全部命中），
-        // 只有左右各 1~2 个边缘像素才需要走 4 倍子采样。
+        // 有效扫描线的交集内，每条贡献恰好 1。上下边缘仍按原浮点公式混合。
         const int ix0 = int(std::ceil(inl));
         const int ix1 = int(std::floor(inr));
         const int fx0 = std::max(ix0, px0);
         const int fx1 = std::min(ix1, px1);
-        const bool band = all_inside && (fx1 > fx0);
-        if (band) cv.fill_row_opaque(py, fx0, fx1, c);
+        const bool band = fx1 > fx0;
+        if (band) {
+            if (samples == AINO_SS) cv.fill_row_opaque(py, fx0, fx1, c);
+            else blend_solid_span(cv, py, fx0, fx1, c, float(samples) / AINO_SS);
+        }
 
         // ---- 两端边缘：逐像素 4 倍垂直子采样 × 水平解析覆盖 ----
         // 注意：两段 AA 区间必须互不相交、且合起来正好是 [px0,px1) 减掉实心带。
@@ -5277,6 +5324,11 @@ inline void raster_fill_rect(Canvas& cv, const Rect& p, const Color& c, float ra
             int y0 = std::max(0, int(std::floor(p.y)));
             int y1 = std::min(cv.h, int(std::ceil(p.bottom())));
             int x0 = int(std::floor(p.x)), x1 = int(std::ceil(p.right()));
+            if (cv.clipped) {
+                y0 = std::max(y0, cv.clip_y0);
+                y1 = std::min(y1, cv.clip_y1);
+                if (x0 >= cv.clip_x1 || x1 <= cv.clip_x0) return;
+            }
             for (int y = y0; y < y1; ++y) {
                 float cov_y = clampf(std::min(float(y + 1), p.bottom()) - std::max(float(y), p.y), 0.0f, 1.0f);
                 if (cov_y >= 0.999f) {
@@ -5292,7 +5344,9 @@ inline void raster_fill_rect(Canvas& cv, const Rect& p, const Color& c, float ra
                         cv.blend(last, y, c, cov);
                     }
                 } else {
-                    for (int x = x0; x < x1; ++x) {
+                    const int start = std::max(x0, cv.clipped ? cv.clip_x0 : 0);
+                    const int end = std::min(x1, cv.clipped ? cv.clip_x1 : cv.w);
+                    for (int x = start; x < end; ++x) {
                         float cov_x = clampf(std::min(float(x + 1), p.right()) - std::max(float(x), p.x), 0.0f, 1.0f);
                         if (cov_x > 0.0f) cv.blend(x, y, c, cov_x * cov_y);
                     }
@@ -5917,11 +5971,15 @@ inline float shadow_cov(float u) {
 // -----------------------------------------------------------------------------
 struct ShadowMask {
     int w = 0, h = 0;
+    // 中间完全相同的行、列只存一份。skip 是省掉的行数或列数。
+    int mid_x = 0, skip_x = 0, mid_y = 0, skip_y = 0;
     float px = 0, py = 0;           // 矩形在包围盒内的相位（0..1）
     float rw = 0, rh = 0;           // 矩形宽高
     float rad = 0, blur = 0;
     uint64_t stamp = 0;
     std::vector<uint16_t> a;
+
+    size_t logical_bytes() const { return size_t(w) * size_t(h) * sizeof(uint16_t); }
 
     bool same_shape(float px_, float py_, float rw_, float rh_, float rad_, float blur_) const {
         return px == px_ && py == py_ && rw == rw_ && rh == rh_ && rad == rad_ && blur == blur_;
@@ -5942,24 +6000,48 @@ inline ShadowCache& shadow_cache() {
     return c;
 }
 
-// 掩膜超预算时逐像素计算距离场。
+// rrect_sdf 的一个轴向分量 q <= 0 时，该轴对外部距离的贡献为零。
+// 若 (q - rr) / blur 也已饱和，另一轴大于 q 时由另一轴决定距离，
+// 否则覆盖率必为 1。满足条件的连续区间可共用同一个样本。
+inline std::pair<int, int> shadow_middle(int lo, int hi, float center, float half, float rr, float inv_blur) {
+    auto constant = [&](int i) {
+        const float q = std::fabs((float(i) + .5f) - center) - (half - rr);
+        return q <= 0.f && (q - rr) * inv_blur <= -2.f;
+    };
+    while (lo < hi && !constant(lo)) ++lo;
+    while (lo < hi && !constant(hi - 1)) --hi;
+    return {lo, hi};
+}
+
+// 掩膜超预算时保留未量化的浮点覆盖率。
 inline void raster_shadow_direct(Canvas& cv, const Rect& s, float rad, float blur, const Color& c) {
     const float inv_blur = 1.0f / blur;
     // 拖尾截断到 ±1.35·blur：该处覆盖率为 1%，肉眼不可见。
     const float ext = blur * 1.35f;
-    const int x0 = std::max(0, int(std::floor(s.x - ext)));
-    const int x1 = std::min(cv.w, int(std::ceil(s.right() + ext)));
-    const int y0 = std::max(0, int(std::floor(s.y - ext)));
-    const int y1 = std::min(cv.h, int(std::ceil(s.bottom() + ext)));
+    const int x0 = std::max(cv.clipped ? std::max(0, cv.clip_x0) : 0, int(std::floor(s.x - ext)));
+    const int x1 = std::min(cv.clipped ? std::min(cv.w, cv.clip_x1) : cv.w, int(std::ceil(s.right() + ext)));
+    const int y0 = std::max(cv.clipped ? std::max(0, cv.clip_y0) : 0, int(std::floor(s.y - ext)));
+    const int y1 = std::min(cv.clipped ? std::min(cv.h, cv.clip_y1) : cv.h, int(std::ceil(s.bottom() + ext)));
     if (x0 >= x1 || y0 >= y1) return;
+    const float rr = std::min(rad, std::min(s.w, s.h) * .5f);
+    const auto mid = shadow_middle(x0, x1, s.cx(), s.w * .5f, rr, inv_blur);
     for (int y = y0; y < y1; ++y) {
         const float pyc = float(y) + 0.5f;
-        for (int x = x0; x < x1; ++x) {
-            const float d = rrect_sdf(float(x) + 0.5f, pyc, s, rad);
-            const float cov = shadow_cov(d * inv_blur);
-            if (cov < 0.004f) continue;
-            cv.blend(x, y, c, cov);   // alpha 由 blend 里的 c.a 负责
+        auto coverage = [&](int x) {
+            return shadow_cov(rrect_sdf(float(x) + .5f, pyc, s, rad) * inv_blur);
+        };
+        auto edge = [&](int begin, int end) {
+            for (int x = begin; x < end; ++x) {
+                const float cov = coverage(x);
+                if (cov >= .004f) cv.blend(x, y, c, cov);
+            }
+        };
+        edge(x0, mid.first);
+        if (mid.first < mid.second) {
+            const float cov = coverage(mid.first);
+            if (cov >= .004f) blend_solid_span(cv, y, mid.first, mid.second, c, cov);
         }
+        edge(mid.second, x1);
     }
 }
 
@@ -5991,29 +6073,37 @@ inline void raster_shadow(Canvas& cv, const Rect& r, float rad, float blur, cons
     }
 
     if (!hit) {
-        // 插入前按最久未用顺序腾出缓存空间。
+        // 沿用原始尺寸计费，保持缓存淘汰顺序与直接绘制的分界。
         size_t used = 0;
-        for (const ShadowMask& m : cache.slots) used += m.a.size() * sizeof(uint16_t);
+        for (const ShadowMask& m : cache.slots) used += m.logical_bytes();
         while (!cache.slots.empty() && (cache.slots.size() >= ShadowCache::kSlots
                                         || used + bytes > ShadowCache::kBudget)) {
             size_t oldest = 0;
             for (size_t i = 1; i < cache.slots.size(); ++i)
                 if (cache.slots[i].stamp < cache.slots[oldest].stamp) oldest = i;
-            used -= cache.slots[oldest].a.size() * sizeof(uint16_t);
+            used -= cache.slots[oldest].logical_bytes();
             cache.slots.erase(cache.slots.begin() + long(oldest));
         }
         cache.slots.emplace_back();
         ShadowMask& m = cache.slots.back();
         m.w = bw; m.h = bh;
         m.px = phx; m.py = phy; m.rw = s.w; m.rh = s.h; m.rad = rad; m.blur = blur;
-        m.a.resize(size_t(bw) * size_t(bh));
-        // 与直算路径逐项相同：像素中心 (bx0+i+0.5, by0+j+0.5) 到圆角矩形的距离。
         const float inv_blur = 1.0f / blur;
-        for (int j = 0; j < bh; ++j) {
-            const float pyc = float(by0 + j) + 0.5f;
-            uint16_t* row = m.a.data() + size_t(j) * size_t(bw);
-            for (int i = 0; i < bw; ++i) {
-                const float d = rrect_sdf(float(bx0 + i) + 0.5f, pyc, s, rad);
+        const float rr = std::min(rad, std::min(s.w, s.h) * .5f);
+        const auto mx = shadow_middle(bx0, bx1, s.cx(), s.w * .5f, rr, inv_blur);
+        const auto my = shadow_middle(by0, by1, s.cy(), s.h * .5f, rr, inv_blur);
+        m.mid_x = mx.first - bx0;
+        m.mid_y = my.first - by0;
+        m.skip_x = std::max(0, mx.second - mx.first - 1);
+        m.skip_y = std::max(0, my.second - my.first - 1);
+        const int pitch = bw - m.skip_x;
+        m.a.resize(size_t(pitch) * size_t(bh - m.skip_y));
+        for (int j = 0; j < bh - m.skip_y; ++j) {
+            const float pyc = float(by0 + j + (j > m.mid_y ? m.skip_y : 0)) + .5f;
+            uint16_t* row = m.a.data() + size_t(j) * pitch;
+            for (int i = 0; i < pitch; ++i) {
+                const float pxc = float(bx0 + i + (i > m.mid_x ? m.skip_x : 0)) + .5f;
+                const float d = rrect_sdf(pxc, pyc, s, rad);
                 const float cov = shadow_cov(d * inv_blur);
                 row[i] = uint16_t(cov * 65535.0f + 0.5f);
             }
@@ -6023,18 +6113,26 @@ inline void raster_shadow(Canvas& cv, const Rect& r, float rad, float blur, cons
     hit->stamp = ++cache.tick;
 
     // ---- 合成：只把落在画布与裁剪区内的那一段贴上去 ----
-    const int cx0 = std::max(bx0, 0), cx1 = std::min(bx1, cv.w);
-    const int cy0 = std::max(by0, 0), cy1 = std::min(by1, cv.h);
+    const int x0 = std::max(bx0, cv.clipped ? std::max(0, cv.clip_x0) : 0);
+    const int x1 = std::min(bx1, cv.clipped ? std::min(cv.w, cv.clip_x1) : cv.w);
+    const int cy0 = std::max(by0, cv.clipped ? std::max(0, cv.clip_y0) : 0);
+    const int cy1 = std::min(by1, cv.clipped ? std::min(cv.h, cv.clip_y1) : cv.h);
+    if (x0 >= x1) return;
+    const int middle = bx0 + hit->mid_x;
+    const int left = std::max(x0, middle);
+    const int right = hit->skip_x ? std::min(x1, middle + hit->skip_x + 1) : left;
     for (int y = cy0; y < cy1; ++y) {
-        if (cv.clipped && (y < cv.clip_y0 || y >= cv.clip_y1)) continue;
-        int x0 = cx0, x1 = cx1;
-        if (cv.clipped) {
-            if (x0 < cv.clip_x0) x0 = cv.clip_x0;
-            if (x1 > cv.clip_x1) x1 = cv.clip_x1;
+        const int j = y - by0;
+        const int row = j - std::clamp(j - hit->mid_y, 0, hit->skip_y);
+        const auto* src = hit->a.data() + size_t(row) * size_t(bw - hit->skip_x);
+        if (!hit->skip_x || right <= left) {
+            const int offset = x0 - bx0 - (x0 > middle ? hit->skip_x : 0);
+            cv.blend_mask_row16(y, x0, x1, c, src + offset);
+            continue;
         }
-        if (x1 <= x0) continue;
-        const uint16_t* src = hit->a.data() + size_t(y - by0) * size_t(bw) + size_t(x0 - bx0);
-        cv.blend_mask_row16(y, x0, x1, c, src);
+        if (x0 < left) cv.blend_mask_row16(y, x0, left, c, src + (x0 - bx0));
+        blend_solid_span(cv, y, left, right, c, float(src[hit->mid_x]) * (1.f / 65535.f));
+        if (right < x1) cv.blend_mask_row16(y, right, x1, c, src + hit->mid_x + 1);
     }
 }
 
@@ -6071,87 +6169,90 @@ inline void blur_backdrop(Canvas& cv, const Rect& p, float rad, float blur) {
     const int bh = (sy1 - sy0 + S - 1) / S;
     if (bw < 3 || bh < 3) return;
 
-    // 缓冲复用：这条路径每帧都可能走（玻璃面板），不能每次 malloc。
-    // ⚠ 变量名不能叫 small —— Windows 的 rpcndr.h 里有 `#define small char`，
-    // 撞上就是一堆"char 前面语法错误"，而且只在包含 windows.h 的编译单元里炸。
-    thread_local std::vector<uint8_t> blur_a, blur_b;
-    blur_a.assign(size_t(bw) * size_t(bh) * 3u, 0);
-    blur_b.assign(size_t(bw) * size_t(bh) * 3u, 0);
+    // 每个输出字节都会写入，复用缓冲时不必先清零。行列滤波共用一小块暂存区。
+    const size_t row_bytes = size_t(bw) * 3u;
+    thread_local std::vector<uint8_t> blur_a, scratch;
+    blur_a.resize(row_bytes * bh);
 
-    // ---- 1. 均值降采样（SxS 盒就是最便宜的低通）----
-    for (int by = 0; by < bh; ++by) {
-        const int y0 = sy0 + by * S, y1 = std::min(y0 + S, sy1);
-        for (int bx = 0; bx < bw; ++bx) {
-            const int x0 = sx0 + bx * S, x1 = std::min(x0 + S, sx1);
-            int r = 0, g = 0, b = 0, n = 0;
-            for (int y = y0; y < y1; ++y) {
-                const uint8_t* row = cv.px + size_t(y) * size_t(cv.stride);
-                for (int x = x0; x < x1; ++x) {
-                    const uint8_t* q = row + size_t(x) * 4u;
-                    r += q[CH_R]; g += q[CH_G]; b += q[CH_B]; ++n;
+    // ---- 1. 均值降采样。完整块使用固定循环和常量除数，右边及底边按实际像素数取均值。----
+    auto downsample = [&](auto side) {
+        constexpr int n = decltype(side)::value;
+        for (int by = 0; by < bh; ++by) {
+            const int y0 = sy0 + by * n;
+            uint8_t* out = blur_a.data() + size_t(by) * row_bytes;
+            for (int bx = 0; bx < bw; ++bx, out += 3) {
+                const int x0 = sx0 + bx * n;
+                const uint8_t* src = cv.px + size_t(y0) * cv.stride + size_t(x0) * 4;
+                unsigned r = 0, g = 0, b = 0;
+                if (x0 + n <= sx1 && y0 + n <= sy1) {
+                    for (int y = 0; y < n; ++y) {
+                        const auto* row = src + size_t(y) * cv.stride;
+                        for (int x = 0; x < n; ++x) {
+                            r += row[4*x + CH_R]; g += row[4*x + CH_G]; b += row[4*x + CH_B];
+                        }
+                    }
+                    out[0] = uint8_t(r / (n*n)); out[1] = uint8_t(g / (n*n)); out[2] = uint8_t(b / (n*n));
+                } else {
+                    const int nx = std::min(n, sx1 - x0), ny = std::min(n, sy1 - y0);
+                    for (int y = 0; y < ny; ++y) {
+                        const auto* row = src + size_t(y) * cv.stride;
+                        for (int x = 0; x < nx; ++x) {
+                            r += row[4*x + CH_R]; g += row[4*x + CH_G]; b += row[4*x + CH_B];
+                        }
+                    }
+                    out[0] = uint8_t(r / (nx*ny)); out[1] = uint8_t(g / (nx*ny)); out[2] = uint8_t(b / (nx*ny));
                 }
-            }
-            if (!n) n = 1;
-            uint8_t* o = &blur_a[(size_t(by) * size_t(bw) + size_t(bx)) * 3u];
-            o[0] = uint8_t(r / n); o[1] = uint8_t(g / n); o[2] = uint8_t(b / n);
-        }
-    }
-
-    // ---- 2. 三趟盒式（行列各一趟算一趟）----
-    // 盒宽 w = 2r+1 的方差是 (w²−1)/12；三趟叠加后 σ ≈ w/2。要 σ = blur/2，
-    // 所以 w ≈ blur（在降采样坐标里再除以 S）。
-    int rb = int(std::lround(blur / float(S) * 0.5f));
-    rb = std::max(1, std::min(rb, std::min(bw, bh) / 2));
-    auto box_h = [&](const uint8_t* src, uint8_t* dst) {
-        const int win = 2 * rb + 1;
-        for (int y = 0; y < bh; ++y) {
-            const uint8_t* s = src + size_t(y) * size_t(bw) * 3u;
-            uint8_t* d = dst + size_t(y) * size_t(bw) * 3u;
-            int acc[3] = {0, 0, 0};
-            for (int k = -rb; k <= rb; ++k) {
-                const int x = clampi(k, 0, bw - 1);
-                acc[0] += s[x * 3]; acc[1] += s[x * 3 + 1]; acc[2] += s[x * 3 + 2];
-            }
-            for (int x = 0; x < bw; ++x) {
-                d[x * 3]     = uint8_t(acc[0] / win);
-                d[x * 3 + 1] = uint8_t(acc[1] / win);
-                d[x * 3 + 2] = uint8_t(acc[2] / win);
-                const int xa = clampi(x - rb, 0, bw - 1);
-                const int xb = clampi(x + rb + 1, 0, bw - 1);
-                acc[0] += s[xb * 3]     - s[xa * 3];
-                acc[1] += s[xb * 3 + 1] - s[xa * 3 + 1];
-                acc[2] += s[xb * 3 + 2] - s[xa * 3 + 2];
             }
         }
     };
-    auto box_v = [&](const uint8_t* src, uint8_t* dst) {
-        const int win = 2 * rb + 1;
-        const size_t rowb = size_t(bw) * 3u;
-        for (int x = 0; x < bw; ++x) {
-            int acc[3] = {0, 0, 0};
-            for (int k = -rb; k <= rb; ++k) {
-                const int y = clampi(k, 0, bh - 1);
-                const uint8_t* s = src + size_t(y) * rowb + size_t(x) * 3u;
-                acc[0] += s[0]; acc[1] += s[1]; acc[2] += s[2];
+    if (S == 4) downsample(std::integral_constant<int, 4>{});
+    else        downsample(std::integral_constant<int, 2>{});
+
+    // ---- 2. 三趟盒式，每次先横向后纵向，分别取整。----
+    int rb = int(std::lround(blur / float(S) * 0.5f));
+    rb = std::max(1, std::min(rb, std::min(bw, bh) / 2));
+    const int win = 2 * rb + 1;
+    // 向上取整的倒数引入的误差 < 255*win/2^24。当 win <= 255 时，
+    // 它严格小于 1/win，乘积也在 uint32_t 范围内，故右移与整除逐项相等。
+    const unsigned reciprocal = ((1u << 24) + win - 1) / win;
+    auto average = [&](unsigned sum) {
+        return uint8_t(win <= 255 ? (sum * reciprocal) >> 24 : sum / win);
+    };
+
+    // 同一行或一组独立列算完再写回，避免改写滑动窗口仍需读取的样本。
+    // 横向一次处理一个 RGB 像素，纵向同时处理八列以利用相邻字节。
+    constexpr int block = 24;
+    scratch.resize(std::max(row_bytes, size_t(bh) * (row_bytes >= block ? block : 3)));
+    auto filter = [&](uint8_t* base, int length, size_t stride, auto channels) {
+        constexpr int count = decltype(channels)::value;
+        int sum[count];
+        for (int c = 0; c < count; ++c) sum[c] = (rb + 1) * base[c];
+        for (int i = 1; i <= rb; ++i)
+            for (int c = 0; c < count; ++c) sum[c] += base[size_t(i) * stride + c];
+        for (int i = 0; i < length; ++i) {
+            const auto* drop = base + size_t(std::max(0, i - rb)) * stride;
+            const auto* add = base + size_t(std::min(length - 1, i + rb + 1)) * stride;
+            auto* dst = scratch.data() + size_t(i) * count;
+            for (int c = 0; c < count; ++c) {
+                dst[c] = average(sum[c]);
+                sum[c] += add[c] - drop[c];
             }
-            for (int y = 0; y < bh; ++y) {
-                uint8_t* d = dst + size_t(y) * rowb + size_t(x) * 3u;
-                d[0] = uint8_t(acc[0] / win);
-                d[1] = uint8_t(acc[1] / win);
-                d[2] = uint8_t(acc[2] / win);
-                const int ya = clampi(y - rb, 0, bh - 1);
-                const int yb = clampi(y + rb + 1, 0, bh - 1);
-                const uint8_t* sa = src + size_t(ya) * rowb + size_t(x) * 3u;
-                const uint8_t* sb = src + size_t(yb) * rowb + size_t(x) * 3u;
-                acc[0] += sb[0] - sa[0];
-                acc[1] += sb[1] - sa[1];
-                acc[2] += sb[2] - sa[2];
-            }
+        }
+        if (stride == count) {
+            std::memcpy(base, scratch.data(), size_t(length) * count);
+        } else {
+            for (int i = 0; i < length; ++i)
+                std::memcpy(base + size_t(i) * stride, scratch.data() + size_t(i) * count, count);
         }
     };
     for (int pass = 0; pass < 3; ++pass) {
-        box_h(blur_a.data(), blur_b.data());
-        box_v(blur_b.data(), blur_a.data());
+        for (int y = 0; y < bh; ++y)
+            filter(blur_a.data() + size_t(y) * row_bytes, bw, 3, std::integral_constant<int, 3>{});
+        size_t x = 0;
+        for (; x + block <= row_bytes; x += block)
+            filter(blur_a.data() + x, bh, row_bytes, std::integral_constant<int, block>{});
+        for (; x < row_bytes; x += 3)
+            filter(blur_a.data() + x, bh, row_bytes, std::integral_constant<int, 3>{});
     }
 
     // ---- 3. 双线性放大 + 圆角遮罩写回 ----
@@ -6212,7 +6313,29 @@ inline void blur_backdrop(Canvas& cv, const Rect& p, float rad, float blur) {
                 const float d = rrect_sdf(float(x) + 0.5f, yc, p, frad);
                 if (d <= 0.75f) put(x, clampf(0.5f - d, 0.0f, 1.0f));
             }
-            for (int x = x_in0; x < x_in1; ++x) put(x, 1.0f);   // 直边中段
+            // 每 S 个像素共享一对源列。按采样中心对齐后，横向权重依次为
+            // (7,1)、(5,3)、(3,5)、(1,7) 或 (3,1)、(1,3)，仍只在最后截断。
+            int x = x_in0;
+            const int start = sx0 + S / 2;
+            while (x < x_in1 && (x < start || (x - start) % S)) put(x++, 1.f);
+            const int end = std::min(x_in1, start + (bw - 1) * S);
+            auto interpolate = [&](auto side) {
+                constexpr int n = decltype(side)::value;
+                for (; x + n <= end; x += n) {
+                    const auto* src = vertical_mix.data() + size_t((x - start) / n) * 3;
+                    auto* dst = row + size_t(x) * 4;
+                    for (int ch = 0; ch < 3; ++ch) {
+                        const int a = src[ch], b = src[ch + 3];
+                        for (int k = 0; k < n; ++k) {
+                            const int w = 2 * k + 1;
+                            dst[k * 4 + channels[ch]] = uint8_t((a * (2 * n - w) + b * w) / (512 * n));
+                        }
+                    }
+                }
+            };
+            if (S == 4) interpolate(std::integral_constant<int, 4>{});
+            else        interpolate(std::integral_constant<int, 2>{});
+            for (; x < x_in1; ++x) put(x, 1.0f);
             for (int x = x_in1; x < rx1; ++x) {            // 右圆角
                 const float d = rrect_sdf(float(x) + 0.5f, yc, p, frad);
                 if (d <= 0.75f) put(x, clampf(0.5f - d, 0.0f, 1.0f));
@@ -6840,7 +6963,6 @@ class DirectWriteTextRenderer : public GdiTextRenderer {
         uint64_t format_key = 0;
         std::shared_ptr<IDWriteTextLayout> value;
         std::list<uint64_t>::iterator recency;
-        uint64_t used = 0;
     };
     HMODULE module_ = nullptr;
     std::shared_ptr<IDWriteFactory> factory_;
@@ -6858,16 +6980,18 @@ class DirectWriteTextRenderer : public GdiTextRenderer {
     std::unordered_map<uint64_t, Layout> layouts_;
     std::list<uint64_t> layout_lru_;
     size_t layout_bytes_ = 0;
-    uint64_t layout_clock_ = 0;
     struct PaintedText {
         std::string text;
         uint64_t format = 0;
         Color color;
         float phase_x = 0, phase_y = 0;
         int w = 0, h = 0;
+        int first_row = 0;
         uint32_t background = 0;
         uint64_t used = 0;
         std::vector<uint8_t> pixels;
+
+        size_t cost() const { return pixels.size() + text.size() + sizeof(PaintedText) + 64; }
     };
     std::unordered_map<uint64_t, PaintedText> painted_;
     uint64_t painted_seen_[1024]{};
@@ -6883,6 +7007,14 @@ class DirectWriteTextRenderer : public GdiTextRenderer {
             const auto* row = cv.px + size_t(y + j) * cv.stride + size_t(x) * 4;
             int i = 0;
 #if defined(AINO_CPU_SSE2)
+            for (; i + 16 <= w; i += 16) {
+                const auto* p = reinterpret_cast<const __m128i*>(row + size_t(i) * 4);
+                const __m128i a = _mm_and_si128(_mm_cmpeq_epi32(_mm_loadu_si128(p), expected),
+                                                _mm_cmpeq_epi32(_mm_loadu_si128(p + 1), expected));
+                const __m128i b = _mm_and_si128(_mm_cmpeq_epi32(_mm_loadu_si128(p + 2), expected),
+                                                _mm_cmpeq_epi32(_mm_loadu_si128(p + 3), expected));
+                if (_mm_movemask_epi8(_mm_and_si128(a, b)) != 0xffff) return false;
+            }
             for (; i + 4 <= w; i += 4) {
                 const __m128i pixels = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row + size_t(i) * 4));
                 if (_mm_movemask_epi8(_mm_cmpeq_epi32(pixels, expected)) != 0xffff) return false;
@@ -6941,13 +7073,11 @@ class DirectWriteTextRenderer : public GdiTextRenderer {
     }
     std::shared_ptr<IDWriteTextLayout> layout(const std::string& text, float size, int weight, bool mono) {
         if (!factory_ || text.empty() || text.size() > size_t(0x7fffffff)) return {};
-        const uint64_t stamp = ++layout_clock_;
         const uint64_t fk = format_key(size, weight, mono);
         uint64_t key = 1469598103934665603ull ^ fk;
         for (uint8_t ch : text) { key ^= ch; key *= 1099511628211ull; }
         auto found = layouts_.find(key);
         if (found != layouts_.end() && found->second.format_key == fk && found->second.text == text) {
-            found->second.used = stamp;
             layout_lru_.splice(layout_lru_.end(), layout_lru_, found->second.recency);
             return found->second.value;
         }
@@ -6985,7 +7115,7 @@ class DirectWriteTextRenderer : public GdiTextRenderer {
             }
             layout_bytes_ += text.size();
             layout_lru_.push_back(key);
-            layouts_.emplace(key, Layout{text, fk, value, std::prev(layout_lru_.end()), stamp});
+            layouts_.emplace(key, Layout{text, fk, value, std::prev(layout_lru_.end())});
         }
         return value;
     }
@@ -7055,17 +7185,17 @@ class DirectWriteTextRenderer : public GdiTextRenderer {
             }
             return seed;
         };
-        uint64_t paint_identity = hash(1469598103934665603ull, text.data(), text.size());
-        paint_identity = hash(paint_identity, &fk, sizeof(fk));
-        paint_identity = hash(paint_identity, &phase_x, sizeof(phase_x));
-        paint_identity = hash(paint_identity, &phase_y, sizeof(phase_y));
         const int paint_w = x1 - x0, paint_h = y1 - y0;
-        paint_identity = hash(paint_identity, &paint_w, sizeof(paint_w));
-        paint_identity = hash(paint_identity, &paint_h, sizeof(paint_h));
-        const uint8_t paint_rgba[]{color.r, color.g, color.b, color.a};
-        paint_identity = hash(paint_identity, paint_rgba, sizeof(paint_rgba));
-        const size_t paint_slot = (paint_identity ^ (paint_identity >> 32)) & 1023u;
         if (cacheable) {
+            uint64_t paint_identity = hash(1469598103934665603ull, text.data(), text.size());
+            paint_identity = hash(paint_identity, &fk, sizeof(fk));
+            paint_identity = hash(paint_identity, &phase_x, sizeof(phase_x));
+            paint_identity = hash(paint_identity, &phase_y, sizeof(phase_y));
+            paint_identity = hash(paint_identity, &paint_w, sizeof(paint_w));
+            paint_identity = hash(paint_identity, &paint_h, sizeof(paint_h));
+            const uint8_t paint_rgba[]{color.r, color.g, color.b, color.a};
+            paint_identity = hash(paint_identity, paint_rgba, sizeof(paint_rgba));
+            const size_t paint_slot = (paint_identity ^ (paint_identity >> 32)) & 1023u;
             std::memcpy(&background, cv.px + size_t(y0) * cv.stride + size_t(x0) * 4, 4);
             paint_key = hash(paint_identity, &background, sizeof(background));
             auto hit = painted_.find(paint_key);
@@ -7077,9 +7207,11 @@ class DirectWriteTextRenderer : public GdiTextRenderer {
                     entry.color.b == color.b && entry.color.a == color.a &&
                     uniform_background(cv, x0, y0, paint_w, paint_h, background)) {
                     entry.used = ++painted_clock_;
-                    for (int j = 0; j < paint_h; ++j)
-                        std::memcpy(cv.px + size_t(y0 + j) * cv.stride + size_t(x0) * 4,
-                                    entry.pixels.data() + size_t(j) * paint_w * 4, size_t(paint_w) * 4);
+                    const size_t row_bytes = size_t(paint_w) * 4;
+                    int y = y0 + entry.first_row;
+                    for (size_t pos = 0; pos < entry.pixels.size(); pos += row_bytes, ++y)
+                        std::memcpy(cv.px + size_t(y) * cv.stride + size_t(x0) * 4,
+                                    entry.pixels.data() + pos, row_bytes);
                     return true;
                 }
             }
@@ -7139,23 +7271,24 @@ class DirectWriteTextRenderer : public GdiTextRenderer {
             }
         }
         if (retain_paint) {
-            const size_t cost = pixel_bytes + text.size() + sizeof(PaintedText) + 64;
+            // 只省去绘制前后四通道完全相同的整行。命中时仍核对整个原始背景。
+            int first = y0, end = y1;
+            while (first < end && uniform_background(cv, x0, first, paint_w, 1, background)) ++first;
+            while (first < end && uniform_background(cv, x0, end - 1, paint_w, 1, background)) --end;
+            const size_t row_bytes = size_t(paint_w) * 4;
+            const size_t bytes = size_t(end - first) * row_bytes;
+            const size_t cost = bytes + text.size() + sizeof(PaintedText) + 64;
             auto existing = painted_.find(paint_key);
             if (existing != painted_.end()) {
-                painted_bytes_ -=
-                    existing->second.pixels.size() + existing->second.text.size() + sizeof(PaintedText) + 64;
+                painted_bytes_ -= existing->second.cost();
                 painted_.erase(existing);
             }
-        }
-        if (retain_paint) {
-            const size_t cost = pixel_bytes + text.size() + sizeof(PaintedText) + 64;
             while (!painted_.empty() && (painted_bytes_ + cost > (2u << 20) || painted_.size() >= 256)) {
                 auto oldest = painted_.begin();
                 for (auto it = painted_.begin(); it != painted_.end(); ++it)
                     if (it->second.used < oldest->second.used)
                         oldest = it;
-                painted_bytes_ -=
-                    oldest->second.pixels.size() + oldest->second.text.size() + sizeof(PaintedText) + 64;
+                painted_bytes_ -= oldest->second.cost();
                 painted_.erase(oldest);
             }
             PaintedText entry;
@@ -7168,10 +7301,11 @@ class DirectWriteTextRenderer : public GdiTextRenderer {
             entry.h = y1 - y0;
             entry.background = background;
             entry.used = ++painted_clock_;
-            entry.pixels.resize(pixel_bytes);
-            for (int j = 0; j < entry.h; ++j)
-                std::memcpy(entry.pixels.data() + size_t(j) * entry.w * 4,
-                            cv.px + size_t(y0 + j) * cv.stride + size_t(x0) * 4, size_t(entry.w) * 4);
+            entry.first_row = first - y0;
+            entry.pixels.resize(bytes);
+            for (int j = first; j < end; ++j)
+                std::memcpy(entry.pixels.data() + size_t(j - first) * row_bytes,
+                            cv.px + size_t(j) * cv.stride + size_t(x0) * 4, row_bytes);
             painted_bytes_ += cost;
             painted_.emplace(paint_key, std::move(entry));
         }
@@ -7267,7 +7401,6 @@ public:
         std::fill(std::begin(painted_seen_), std::end(painted_seen_), uint64_t(0));
         layouts_.clear();
         layout_lru_.clear();
-        layout_clock_ = 0;
         formats_.clear();
         layout_bytes_ = 0;
         target_.reset(); target_w_ = target_h_ = 0;
@@ -7346,13 +7479,14 @@ struct PaintOp {
     Rect box, clip;
     Color color;
     float radius = 0, width = 0, smooth = 0;
-    std::string text;
     float font_size = 0;
     int weight = 400;
     Color bottom;
-    std::shared_ptr<const SystemIconMask> icon;
     float sweep = 0;
-    std::shared_ptr<const std::vector<Vec2>> polygon;
+    // 命令只持有一种附加数据，普通图元不构造字符串或共享指针。
+    using Mask = std::shared_ptr<const SystemIconMask>;
+    using Points = std::shared_ptr<const std::vector<Vec2>>;
+    std::variant<std::monostate, std::string, Mask, Points> data;
 
     Rect bounds() const {
         if (kind == Text || kind == Mono) return clip;
@@ -7367,8 +7501,7 @@ struct PaintOp {
     static bool equal(Rect a, Rect b) {
         return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h;
     }
-    static bool same_polygon(const std::shared_ptr<const std::vector<Vec2>>& a,
-                             const std::shared_ptr<const std::vector<Vec2>>& b) {
+    static bool same_polygon(const Points& a, const Points& b) {
         if (a == b) return true;
         if (!a || !b || a->size() != b->size()) return false;
         for (size_t i = 0; i < a->size(); ++i)
@@ -7384,8 +7517,9 @@ struct PaintOp {
                 && std::floor(box.y + dy + .5f) == std::floor(other.box.y + .5f)))
             && color == other.color && radius == other.radius && width == other.width
             && smooth == other.smooth && font_size == other.font_size && weight == other.weight
-            && bottom == other.bottom && icon == other.icon && sweep == other.sweep
-            && same_polygon(polygon, other.polygon) && text == other.text;
+            && bottom == other.bottom && sweep == other.sweep
+            && (kind == Polygon ? same_polygon(std::get<Points>(data), std::get<Points>(other.data))
+                                : data == other.data);
     }
     bool same(const PaintOp& other) const { return equal(clip, other.clip) && matches(other, 0); }
 
@@ -7399,14 +7533,15 @@ struct PaintOp {
         case Rounded: raster_rrect(cv, r, color, radius, smooth); break;
         case Stroke: raster_rrect_stroke(cv, r, color, radius, width, smooth); break;
         case Inner:  raster_rrect_inner(cv, r, radius, width, color, smooth); break;
-        case Text:   renderer.draw(cv, text, r.x, r.y, font_size, weight, color, c); break;
-        case Mono:   renderer.draw_mono(cv, text, r.x, r.y, font_size, weight, color, c); break;
+        case Text:   renderer.draw(cv, std::get<std::string>(data), r.x, r.y, font_size, weight, color, c); break;
+        case Mono:   renderer.draw_mono(cv, std::get<std::string>(data), r.x, r.y, font_size, weight, color, c); break;
         case Circle: raster_circle(cv, r.x, r.y, radius, color); break;
         case Line:   raster_line(cv, r.x, r.y, r.right(), r.bottom(), color, width); break;
         case Shadow: raster_shadow(cv, r, radius, width, color, smooth); break;
         case Arc:    raster_arc(cv, r.x, r.y, radius, width, color, smooth, sweep, 1); break;
         case Tail:   raster_ring_tail(cv, r.x, r.y, radius, width, color, smooth, .14f, top); break;
-        case Polygon:
+        case Polygon: {
+            const auto& polygon = std::get<Points>(data);
             if (polygon) {
                 std::vector<Vec2> pts;
                 pts.reserve(polygon->size());
@@ -7414,6 +7549,7 @@ struct PaintOp {
                 raster_poly(cv, pts, color);
             }
             break;
+        }
         case Gradient: {
             RowPaint paint;
             paint.c0 = color; paint.c1 = bottom; paint.grad = true;
@@ -7422,6 +7558,7 @@ struct PaintOp {
             break;
         }
         case Icon: {
+            const auto& icon = std::get<Mask>(data);
             const int left = int(r.x), y0 = int(r.y);
             const int x0 = std::max(left, cv.clip_x0), x1 = std::min(left + icon->width, cv.clip_x1);
             if (x0 < x1) for (int y = std::max(y0, cv.clip_y0); y < std::min(y0 + icon->height, cv.clip_y1); ++y)
@@ -8086,9 +8223,11 @@ struct Ui::Impl {
                       float width, float smooth, Color bottom = {},
                       std::shared_ptr<const detail::SystemIconMask> icon = {}, float sweep = 0) {
         if (!can_record()) return false;
-        detail::PaintOp op{kind, r, paint_clip(), color, radius, width, smooth, {}, 0, 400,
-                              bottom, std::move(icon), sweep, {}};
-        if (!op.bounds().empty()) recording->ops.push_back(std::move(op));
+        detail::PaintOp op{kind, r, paint_clip(), color, radius, width, smooth, 0, 400, bottom, sweep, {}};
+        if (!op.bounds().empty()) {
+            if (kind == detail::PaintOp::Icon) op.data = std::move(icon);
+            recording->ops.push_back(std::move(op));
+        }
         return true;
     }
     bool record_text(const std::string& str, float x, float y, float size, int weight, Color color,
@@ -8098,7 +8237,7 @@ struct Ui::Impl {
         if (!clip.empty())
             recording->ops.push_back({mono ? detail::PaintOp::Mono : detail::PaintOp::Text,
                                       {x, y, 0, 0}, clip, color, 0, 0, 0,
-                                      str, size, weight, {}, {}, 0, {}});
+                                      size, weight, {}, 0, str});
         return true;
     }
     // 直接访问像素的操作需要全幅画布；先按原顺序提交所有已记录命令。
@@ -9198,6 +9337,11 @@ void Ui::fill_rect(const Rect& r, const Color& c, float radius) {
     }
     Rect p = impl->xf_phys(r);
     if (p.empty()) return;
+    // 滚动列表的离屏行无需计算圆角和采样。保留命令记录上限触发的提交。
+    const Canvas& cv = *impl->canvas;
+    if (cv.clipped && (p.y >= cv.clip_y1 || p.bottom() <= cv.clip_y0 ||
+                       p.x >= cv.clip_x1 || p.right() <= cv.clip_x0) &&
+        (!impl->recording || impl->can_record())) return;
     float rad = impl->xf_len(std::max(radius, 0.0f));
     // 半径大到覆盖整个矩形时退化成胶囊/圆
     rad = std::min(rad, std::min(p.w, p.h) * 0.5f);
@@ -9742,8 +9886,8 @@ void Ui::fill_polygon(const std::vector<Vec2>& pts, const Color& c) {
     if (impl->recording && impl->can_record(mapped.size() * sizeof(Vec2))) {
         for (Vec2& p : mapped) { p.x -= left; p.y -= top; }
         auto polygon = std::make_shared<const std::vector<Vec2>>(std::move(mapped));
-        detail::PaintOp op{detail::PaintOp::Polygon, box, impl->paint_clip(), c, 0, 0, 0, {}, 0, 400,
-                           {}, {}, 0, std::move(polygon)};
+        detail::PaintOp op{detail::PaintOp::Polygon, box, impl->paint_clip(), c, 0, 0, 0, 0, 400,
+                           {}, 0, std::move(polygon)};
         if (!op.bounds().empty()) impl->recording->ops.push_back(std::move(op));
         return;
     }
@@ -10312,16 +10456,16 @@ void Ui::draw_text(const std::string& text, const Rect& box, const Color& c, con
     if (impl->prof_on) impl->pf_text_ch += uint32_t(text.size());
     if (impl->measure_on) { if (c.a != 0) impl->measure_add(box); return; }
     if (!impl->canvas || !impl->text || text.empty() || c.a == 0) return;
-    const float tscale = impl->xf_scale();
-    const float fs = st.font_size > 0.0f ? st.font_size : impl->theme.font_size;
-    const int weight = st.font_weight > 0 ? st.font_weight : 400;
-    const float pfs = impl->px(fs) * tscale;      // 字体随变换缩放（不是把位图拉大）
     const Rect pb = impl->xf_phys(box);
 
     // 文字裁剪到自身布局区域，防止内容越过容器边界。
     Rect clip = impl->effective_clip;
     clip = clip.w >= 0.0f ? clip.intersect(pb) : pb;
     if (clip.w <= 0.0f || clip.h <= 0.0f) return;
+    const float tscale = impl->xf_scale();
+    const float fs = st.font_size > 0.0f ? st.font_size : impl->theme.font_size;
+    const int weight = st.font_weight > 0 ? st.font_weight : 400;
+    const float pfs = impl->px(fs) * tscale;
     const float lh = impl->text->line_height(pfs, weight);
 
     // 逻辑单位换算（旋转路径里按逻辑坐标定位，再映射中心点）
@@ -11138,12 +11282,10 @@ inline bool edit_redo(Ui::Impl* im, uint64_t id, std::string* text, int* caret, 
 //  8.9  文本类组件
 // =============================================================================
 void Ui::label(const std::string& text, const Rect& box, const Style& st) {
-    Style s = st;
-    if (s.font_size <= 0.0f) s.font_size = impl->theme.font_size;
-    if (s.font_weight <= 0) s.font_weight = 400;
-    const Color c = !s.fg.is_none() ? s.fg
-                  : (s.muted ? impl->theme.label2 : impl->theme.label);
-    draw_text(text, box, c, s);
+    // draw_text 已处理默认字号和字重，避免每个标签复制 Style 中的字符串。
+    const Color c = !st.fg.is_none() ? st.fg
+                  : (st.muted ? impl->theme.label2 : impl->theme.label);
+    draw_text(text, box, c, st);
 }
 
 void Ui::heading(const std::string& text, const Rect& box, const Style& st) {
@@ -25202,9 +25344,15 @@ void Window::run(const std::function<void(Ui&)>& frame) {
     });
     set_frame_callback([&frame](Ui& ui) { frame(ui); });
     using Clock = std::chrono::steady_clock;
+    std::vector<Window*> snapshot;
+#if defined(AINO_PLATFORM_WINDOWS)
+    std::vector<HANDLE> handles;
+#elif defined(AINO_PLATFORM_X11) || defined(AINO_PLATFORM_WAYLAND)
+    std::vector<pollfd> descriptors;
+#endif
     while (impl->running) {
         // 回调可以创建或销毁其他窗口；快照只用于遍历，每次解引用前验证注册仍存在。
-        const auto snapshot = windows;
+        snapshot = windows;
         auto live = [&](Window* window) {
             return std::find(windows.begin(), windows.end(), window) != windows.end();
         };
@@ -25304,7 +25452,7 @@ void Window::run(const std::function<void(Ui&)>& frame) {
         }
 #ifdef AINO_PLATFORM_WINDOWS
         // MsgWait 的句柄上限为 MAXIMUM_WAIT_OBJECTS - 1；每组之外的窗口用一个有界等待兜底。
-        std::vector<HANDLE> handles;
+        handles.clear();
         for (Window* window : windows) if (window->impl->running) {
             HANDLE event = window->impl->wake_signal.wait_handle();
             if (event && handles.size() < MAXIMUM_WAIT_OBJECTS - 2) handles.push_back(event);
@@ -25317,7 +25465,7 @@ void Window::run(const std::function<void(Ui&)>& frame) {
         MsgWaitForMultipleObjectsEx(DWORD(handles.size()), handles.data(),
             timer || timeout < 0 ? INFINITE : DWORD(timeout), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 #elif defined(AINO_PLATFORM_X11)
-        std::vector<pollfd> descriptors;
+        descriptors.clear();
         for (Window* window : windows) if (window->impl->running) {
             auto* state = reinterpret_cast<detail::X11State*>(window->impl->native);
             if (state) descriptors.push_back({ConnectionNumber(state->dpy), POLLIN, 0});
@@ -25325,7 +25473,7 @@ void Window::run(const std::function<void(Ui&)>& frame) {
         }
         ::poll(descriptors.data(), descriptors.size(), timeout);
 #elif defined(AINO_PLATFORM_WAYLAND)
-        std::vector<pollfd> descriptors;
+        descriptors.clear();
         for (Window* window : windows) if (window->impl->running)
             detail::wayland_wait_fds(static_cast<detail::WaylandState*>(window->impl->native), descriptors, timeout);
         ::poll(descriptors.data(), descriptors.size(), timeout);
@@ -26259,7 +26407,7 @@ bool Ui::system_icon(SystemIcon icon, const Rect& box, const Color& color) {
     if (mask.alpha.empty()) return false;
     const int left = int(std::floor(physical.cx() - mask.width * .5f));
     const int top = int(std::floor(physical.cy() - mask.height * .5f));
-    if (impl->record_shape(detail::PaintOp::Icon, Rect(float(left), float(top), float(mask.width),
+    if (impl->recording && impl->record_shape(detail::PaintOp::Icon, Rect(float(left), float(top), float(mask.width),
                            float(mask.height)), color, 0, 0, 0, {}, found->second)) return true;
     // 居中的掩膜尺寸不超过 box；一次计算画布与当前裁剪区的交集，避免逐像素判界。
     Canvas& cv = impl->raster();
