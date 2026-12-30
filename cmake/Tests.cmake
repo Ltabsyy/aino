@@ -28,6 +28,7 @@ aino_add_test(raster_equiv tools/probe/raster_equiv.cpp)
 aino_add_test(shadow_mask tools/probe/shadow_mask_probe.cpp)
 aino_add_test(icon_mask tools/probe/icon_mask_probe.cpp)
 aino_add_test(arc tools/probe/arc_probe.cpp)
+aino_add_test(polygon tools/probe/polygon_probe.cpp)
 aino_add_test(docs_smoke tools/probe/docs_smoke.cpp)
 aino_add_test(smoke NATIVE tools/ci_smoke.cpp)
 aino_add_test(pixels NATIVE tools/ci_pixels.cpp)
@@ -45,7 +46,7 @@ set_tests_properties(pixels PROPERTIES ENVIRONMENT "AINO_PIX_BMP=1")
 
 # 这些离屏夹具明确使用 GDI；文件名包含 macos 不代表原生 macOS 覆盖。
 if(WIN32)
-    foreach(_probe interaction widget overlay example_ui pomodoro macos_gallery newcomp
+    foreach(_probe interaction widget overlay example_ui macos_gallery newcomp
                    shadow_text measure click scrollbar gate_order bigfeat hover_fade)
         aino_add_test(${_probe} tools/probe/${_probe}_probe.cpp)
     endforeach()

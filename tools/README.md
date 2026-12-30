@@ -15,10 +15,6 @@ cmake --build build --config Release --target aino_counter
 Windows 还会运行悬停动画、输入法和窗口缩放探针，再用 `verify_gallery.py` 与 `child_window.py`
 检查同一个画廊程序。这两项检查需要交互桌面。
 
-**Windows 发布构建的已知限制**　[Tests.cmake](../cmake/Tests.cmake) 仍注册 `pomodoro`，
-其[探针](probe/pomodoro_probe.cpp) 通过 [example_ui_probe.cpp](probe/example_ui_probe.cpp) 引用了已删除的番茄钟源码。
-该引用会阻止 Windows 全量测试目标编译。默认关闭 `AINO_BUILD_TESTS` 的示例构建不受影响。
-
 `--build-dir` 和 `--config` 选择 CMake 构建目录和配置。`--no-build` 要求该目录已有启用
 CTest 的构建产物。Windows 另需在 `tools/probe/` 下备好 `hover_anim_probe.exe`、
 `ime_probe.exe`、`resize_probe.exe` 和 `ime_comp_probe.exe`。
@@ -45,6 +41,7 @@ Python 脚本建议使用 Python 3.10+。进程采样额外安装 `python -m pip
 
 - **核心断言**由 `cmake/Tests.cmake` 注册。部分测试按后端启用，例如 X11 的 `resize_flash`
   和原生 Wayland 的 `wayland`。图片采样分别编译默认与禁用 SIMD 的版本。
+  `polygon` 在离屏画布上逐像素检查凹多边形的平移、裁剪和无效顶点处理。
 - **平台专项检查**由 `regress.py` 或平台工作流单独调用。Android 探针由
   `android/CMakeLists.txt` 定义，构建移动画廊 APK 时不会默认编译。
 - **性能台架**包括 `perf_comp.cpp`、`spin_probe.cpp`、`blur_bench.cpp` 和 `bench.cpp` 等，

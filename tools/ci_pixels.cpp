@@ -115,6 +115,14 @@ struct Shot {
 
 static bool grab(aino::Window& win, Shot& s) {
     Canvas& cv = win.impl->canvas;
+#if defined(AINO_PLATFORM_WAYLAND)
+    // 增量绘制后只保留绘制记录。按需恢复客户区，避免读取合成器持有的共享缓冲。
+    if (!cv.px) {
+        auto* state = static_cast<aino::detail::WaylandState*>(win.impl->native);
+        if (!state || state->failed || !state->paint.valid) return false;
+        aino::detail::wayland_expand(state, false);
+    }
+#endif
     if (!cv.px || cv.w <= 0 || cv.h <= 0 || cv.stride <= 0) return false;
     s.w = cv.w;
     s.h = cv.h;
