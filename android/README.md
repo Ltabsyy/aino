@@ -31,7 +31,7 @@ MyApp/
 修改 `android/project.json`。Java 键盘桥不需要改包名。权限和图标分别在
 `android/app/AndroidManifest.xml` 与 `android/app/res/` 中配置。
 
-构建需要 Python 3.10+、JDK 17+，以及 SDK Platform 35、Build-Tools、NDK 26+、CMake 和 Ninja。
+构建需要 Python 3.10+、JDK 17+，以及 SDK Platform 35、Build-Tools、NDK 26+、CMake 3.22+ 和 Ninja。
 Android Studio 的 SDK Manager 可安装 Android 组件。脚本会查找默认安装位置，
 自定义 SDK / JDK 路径分别用 `ANDROID_HOME` / `JAVA_HOME`，特定 NDK 用 `ANDROID_NDK_HOME`。
 FreeType 在首次构建时下载，不需要手动编译或安装运行库。
@@ -40,8 +40,9 @@ Android APK 包含 [FreeType](https://freetype.org/) 的字体渲染代码。分
 
 This software is based in part on the work of the FreeType Team.
 
-只编译执行 `python android/build_apk.py`，产物在 `android/build/`；`--launch` 需要
-连接开启 USB 调试的设备，模拟器可加 `--abi x86_64`。当前使用本机调试签名。
+只编译执行 `python android/build_apk.py`，默认构建 `arm64-v8a`，产物在 `android/build/`。
+使用 `--install` 或 `--launch` 还需安装 SDK Platform-Tools（`adb`），
+连接开启 USB 调试的设备或启动模拟器。x86_64 模拟器加 `--abi x86_64`。当前使用本机调试签名。
 
 高级接入和功能边界见 [Android 接入](https://github.com/sudoevolve/aino/blob/main/docs/wiki/16-android.md)。
 
@@ -51,6 +52,8 @@ This software is based in part on the work of the FreeType Team.
 `attach/showIme/hideIme/detach` 都携带当前窗口的 `long generation`；
 旧 Activity 的异步回调会被拒绝。删除通过 `imeDeleteSurrounding` 传递选区两侧的
 实际长度，区分 UTF-16 单元和 Unicode 码点；提交与删除按到达顺序应用。
+API 30+ 通过 `imeInsets` 回传键盘高度，画面随键盘平移，保持原布局。
+API 29 可以输入文字，模板在该版本回传的键盘高度为 0，无法自动避让键盘。
 
 ## 帧缓存和可选性能日志
 

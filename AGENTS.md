@@ -6,6 +6,7 @@
 
 ## 布局与视觉
 
+- **优先使用布局，只有现有布局 API 无法表达时才手写位置。** 从窗口客户区或父容器出发，用 `vbox`、`hbox`、`next`、`fill`、`part` 分配空间，用 `inset`、`cut_*` 和居中方法处理留白与对齐。不要给普通卡片、文字、按钮逐个写死坐标，也不要手动累加偏移。自绘曲线等确需计算坐标的内容只在分配到的区域内定位。
 - 应用页面使用侧栏导航与居中的内容区；设置项和连接项按用途分组，同组条目放在一张圆角卡片内。
 - 页面浅色背景使用 `#F5F5F7`，深色使用 `theme.window_bg`；卡片浅色使用 `theme.control_bg`，深色使用 `theme.card_bg`。文字、分隔线、强调色使用对应主题色，兼容深浅主题。
 - 卡片以柔和填充区分层次，避免无必要的粗描边、重阴影和多层卡片嵌套。
@@ -54,5 +55,5 @@
 - 设置页、标题与说明、右侧开关：`examples/sidebar_demo.cpp`。
 - 组件展示、响应式卡片、文字测量：`examples/gallery.cpp`。
 - 固定底部偏好卡片与列表避让：`examples/function_viewer.cpp`。
-- 计时器页面与底部设置：`examples/pomodoro.cpp`。
-- 图元预览与参数设置分组：`examples/primitives_demo.cpp`。
+- 浅色卡片、纵向布局与等宽按钮：`examples/counter.cpp`。
+- 移动端触摸与滚动列表：`android/mobile_gallery.cpp`。

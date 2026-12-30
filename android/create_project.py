@@ -48,24 +48,23 @@ def main():
     (destination / "README.md").write_text("""# aino Android 应用
 
 先安装 Python 3.10+、JDK 17+，以及 Android SDK 的 Platform 35、Build-Tools、
-NDK 26+、CMake。Android Studio 的 SDK Manager 可安装这些组件。
+NDK 26+、CMake 3.22+ 和 Ninja。Android Studio 的 SDK Manager 可安装 Android 组件。
 脚本会查找默认 SDK 目录；自定义位置可设置 ANDROID_HOME 和 JAVA_HOME。
 
-在本项目目录执行：
+在项目根目录检查环境并构建 APK。
 
 ```sh
 python android/build_apk.py --doctor
 python android/build_apk.py
-python android/build_apk.py --launch
 ```
 
-产物位于 android/build/。--launch 需要手机启用 USB 调试并连接 adb；
-模拟器可使用 --abi x86_64。当前签名为本机调试签名。
+默认输出 arm64-v8a 调试签名包，位于 `android/build/`。安装 SDK Platform-Tools 并连接已开启 USB 调试的设备后，
+执行 `python android/build_apk.py --launch` 可安装并启动。x86_64 模拟器还需加 `--abi x86_64`。
 
 编辑 main.cpp 编写界面和业务。android/project.json 管理启动器中的应用名、
 应用 ID、版本、APK 文件名以及源码列表；源码路径相对于项目根目录。
 Java 键盘桥已有默认配置，无需随应用 ID 改包名。
-android/app/AndroidManifest.xml 可扩展权限，app/res 可替换图标。
+可在 `android/app/AndroidManifest.xml` 中扩展权限，在 `android/app/res/` 中替换图标。
 
 首次编译自动下载并静态链接 FreeType；离线时可将 AINO_FREETYPE_DIR 环境变量
 设为已解压的 FreeType 源码目录。项目可独立移动，不依赖原 aino 仓库。

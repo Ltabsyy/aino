@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="aino：单头文件、CPU 光栅化、事件驱动的 C++17 桌面 UI 库。熟悉的 macOS 风格，直接读取仓库 Markdown 的 Wiki 教程。">
+  <meta name="description" content="aino 是单头文件、CPU 光栅化、事件驱动的跨平台 C++17 UI 库。支持 Windows、macOS 和 Linux，提供实验性 Android 后端。">
   <!-- 本地从相邻仓库读取，打包时调整为站点根目录。 -->
   <meta name="aino-repository-base" content="../">
   <meta name="aino-repository-ref" content="main">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#161617" media="(prefers-color-scheme: dark)">
-  <title>aino · C++ 桌面 UI</title>
+  <title>aino · 跨平台 C++17 UI</title>
   <link rel="icon" href="../assets/aino_icon.png" type="image/png">
   <link rel="stylesheet" href="style.css">
   <script defer src="vendor/marked.js"></script>
@@ -41,11 +41,11 @@
       <section class="hero" aria-labelledby="about">
         <div class="wrap hero-copy">
           <img class="hero-logo" data-repo-image="assets/aino_icon.png" width="104" height="104" alt="aino 项目标志">
-          <p class="eyebrow">aino · C++17 桌面 UI</p>
+          <p class="eyebrow">aino · 跨平台 C++17 UI</p>
           <h1 id="about">轻盈代码。<br><span>从容界面。</span></h1>
           <p class="hero-intro">一个头文件，把想法变成桌面应用。<br>熟悉的 macOS 风格，轻巧的 CPU 绘制。</p>
           <div class="actions"><a class="button" href="?page=01-quickstart.md">开始构建</a><a class="text-link" href="?page=README.md">探索 Wiki ↗</a></div>
-          <p class="hero-platforms">Windows · macOS · Linux</p>
+          <p class="hero-platforms">Windows · macOS · Linux · <a href="?page=16-android.md">Android（实验性）</a></p>
         </div>
         <figure class="hero-visual wrap">
           <a class="app-preview" data-repo-link="screenshots/gallery-overview.png" aria-label="查看组件画廊原图">
@@ -71,7 +71,17 @@
           <div class="section-heading"><div><p class="eyebrow">熟悉的桌面质感</p><h2 id="design-title">精致，<br>落在每一处细节。</h2></div><p>清晰的层级、柔和的分组、自然的深浅主题。<br>从设置页到工作台，让内容始终成为主角。</p></div>
           <div class="showcase-grid">
             <article class="showcase settings-showcase"><div class="showcase-copy"><p class="eyebrow">布局与主题</p><h3>井井有条。<br>也赏心悦目。</h3><p>侧栏、分组设置与完整的交互控件，<br>组合出属于你的应用。</p><a href="?page=02-style-and-theme.md">探索样式与主题 ↗</a></div><a data-repo-link="screenshots/sidebar-settings.png"><img data-repo-image="screenshots/sidebar-settings.png" alt="侧栏设置示例的分组卡片、开关和选择器" loading="lazy" width="1350" height="1020"></a></article>
-            <article class="showcase primitives-showcase"><div class="showcase-copy"><p class="eyebrow">不止于展示</p><h3>从基本图元，<br>到完整的界面。</h3><p>从曲线、渐变到参数调节，<br>探索 CPU 绘制与实时交互。</p><a href="https://github.com/sudoevolve/aino/tree/main/examples">查看示例源码 ↗</a></div><a data-repo-link="screenshots/primitives.png"><img data-repo-image="screenshots/primitives.png" alt="基础图元示例的预览与参数设置" loading="lazy" width="1350" height="1020"></a></article>
+            <article class="showcase counter-showcase">
+              <div class="showcase-copy">
+                <p class="eyebrow">第一个示例</p>
+                <h3>从计数器开始，<br>学会布局与交互。</h3>
+                <p>卡片上方显示数字，下方并排放两个按钮。<br>点「+1」加一，点「Reset」归零。</p>
+                <a href="https://github.com/sudoevolve/aino/blob/main/examples/counter.cpp">查看计数器源码 ↗</a>
+              </div>
+              <a data-repo-link="screenshots/counter.png">
+                <img data-repo-image="screenshots/counter.png" alt="浅色圆角卡片中的计数器，数字 0 下方并排显示 +1 和 Reset 按钮" loading="lazy" width="480" height="330">
+              </a>
+            </article>
           </div>
           <p class="caption">以上为 Windows 示例实窗截图。<a href="?page=14-platform-status.md">查看各平台支持范围与功能边界 ↗</a></p>
         </div>
@@ -93,19 +103,25 @@
 <span class="syntax-muted">#include</span> <span class="syntax-string">"aino.hpp"</span>
 
 <span class="syntax-blue">int</span> main() {
-    aino::Window win(<span class="syntax-number">880</span>, <span class="syntax-number">560</span>, <span class="syntax-string">"Hello aino"</span>);
-    <span class="syntax-blue">if</span> (!win.ok()) <span class="syntax-blue">return</span> <span class="syntax-number">1</span>;
+    aino::WindowConfig config{<span class="syntax-number">880</span>, <span class="syntax-number">560</span>, <span class="syntax-string">"Hello aino"</span>};
+    aino::Window window(config);
+    <span class="syntax-blue">if</span> (!window.ok()) {
+        <span class="syntax-blue">return</span> <span class="syntax-number">1</span>;
+    }
 
-    win.run([](aino::Ui&amp; ui) {
-        ui.heading(<span class="syntax-string">"Hello, aino"</span>,
-                   {<span class="syntax-number">28</span>, <span class="syntax-number">28</span>, <span class="syntax-number">300</span>, <span class="syntax-number">40</span>});
+    window.run([](aino::Ui&amp; ui) {
+        ui.clear(ui.theme().window_bg);
+
+        <span class="syntax-blue">const</span> aino::Rect view(<span class="syntax-number">0</span>, <span class="syntax-number">0</span>, ui.width(), ui.height());
+        <span class="syntax-blue">auto</span> column = ui.vbox(view, <span class="syntax-number">0</span>, <span class="syntax-number">28</span>);
+        ui.heading(<span class="syntax-string">"Hello, aino"</span>, column.next(<span class="syntax-number">40</span>));
     });
 }</code></pre></div>
         </div>
-        <div class="wrap build-command"><span>克隆并构建示例</span><pre><code>git clone https://github.com/sudoevolve/aino.git
+        <div class="wrap build-command"><span>克隆仓库并构建计数器</span><pre><code>git clone https://github.com/sudoevolve/aino.git
 cd aino
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release</code></pre></div>
+cmake --build build --config Release --target aino_counter</code></pre></div>
       </section>
       <section id="tutorials" class="section tutorials-section" aria-labelledby="tutorials-title">
         <div class="wrap"><div class="section-heading"><div><p class="eyebrow">aino Wiki</p><h2 id="tutorials-title">下一步，<br>一起深入。</h2></div><p>从窗口接入到组件组合。<br>教程直接读取仓库 Markdown，和代码一起成长。</p></div>
@@ -121,7 +137,7 @@ cmake --build build --config Release</code></pre></div>
         <div class="wrap help-layout"><div><p class="eyebrow">再了解一点</p><h2 id="help-title">你可能<br>还想知道。</h2></div><div class="questions">
           <details><summary>是否需要 GPU 或第三方 UI 框架？</summary><p>核心通过 CPU 光栅化，并使用系统窗口、字体和绘图接口；不需要 GPU 图形 API 或第三方 UI 框架。Linux 的字体和图像功能使用系统运行库。具体要求见<a href="?page=01-quickstart.md">构建说明</a>。</p></details>
           <details><summary>空闲时，CPU 仍会持续绘制吗？</summary><p>窗口在无事件时阻塞等待，后台状态变化后主动唤醒。光标闪烁、动画和持续播放仍需要更新，实际 CPU 开销随场景变化。缓存预算和采样方法见<a href="?page=10-performance.md">性能与资源</a>。</p></details>
-          <details><summary>三个平台的支持范围一样吗？</summary><p>Windows、macOS 和 Linux 原生后端已存在，Linux 可选 X11 或原生 Wayland。输入法、多显示器、系统互通与无障碍能力仍有不同边界，接入前请查看<a href="?page=14-platform-status.md">平台能力矩阵</a>及<a href="?page=15-wayland.md">Wayland 教程</a>。</p></details>
+          <details><summary>各平台的支持范围一样吗？</summary><p>桌面端支持 Windows、macOS 和 Linux。Linux 默认使用 X11，也可以选择<a href="?page=15-wayland.md">原生 Wayland</a>。输入法、多显示器与系统互通的差异见<a href="?page=14-platform-status.md">平台能力矩阵</a>。实验性的 <a href="?page=16-android.md">Android 后端</a>使用 NativeActivity，接入时还需要与 <code>aino.hpp</code> 同级的 <code>android/</code> 目录。</p></details>
           <details><summary>Wiki 教程在哪里维护？</summary><p>正文直接读取仓库 <code>docs/wiki/</code> 中的 Markdown，目录来自教程索引。阅读页可通过“查看 Markdown”回到原文件。工程审查记录独立放在 <code>docs/reviews/</code>。</p></details>
           <details><summary>如何参与项目？</summary><p>欢迎<a href="https://github.com/sudoevolve/aino/issues">反馈可复现的问题</a>、完善教程或贡献代码。开发前请阅读<a href="https://github.com/sudoevolve/aino/blob/main/AGENTS.md">开发约定</a>。项目以 Apache-2.0 协议开源。</p></details>
         </div></div>

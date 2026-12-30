@@ -6,7 +6,7 @@
 
 | API | 绘制时机 | 调用建议 |
 |---|---|---|
-| tooltip、menu、select、context_menu、menubar、popover、hover_card | 弹出内容推迟至帧末 | 可以在对应触发器处调用 |
+| tooltip、menu、select、combobox、context_menu、menubar、popover、color_picker、hover_card | 弹出内容推迟至帧末 | 可以在对应触发器处调用 |
 | dialog、sheet、alert_dialog、drawer、toast | 调用时直接绘制 | 放在普通内容之后；自定义内容紧接着绘制 |
 
 `popover` 的内容回调在帧末执行；`drawer` 的回调在调用期间执行。
@@ -36,9 +36,11 @@ ui.tooltip(box, "永久删除，不可恢复");
 ## 2. `menu` 与 `select`
 
 ```cpp
+auto toolbar = ui.hbox(toolbar_box, 8);
 int picked = -1;
-if (ui.menu("操作", {"重命名", "复制", "删除"}, &picked, {24, 24, 120, 24}))
+if (ui.menu("操作", {"重命名", "复制", "删除"}, &picked, toolbar.next(120))) {
     apply(picked);
+}
 ```
 
 点击触发器展开或收起，选择项写入索引并返回 true，点击外部关闭。
@@ -55,7 +57,8 @@ if (ui.menu("操作", {"重命名", "复制", "删除"}, &picked, {24, 24, 120, 
 
 ```cpp
 if (ui.dialog("确认操作", "确认后将保存设置。", &open, panel)) {
-    if (ui.button("保存", {panel.x + 20, panel.bottom() - 44, panel.w - 40, 24})) {
+    auto inner = panel.inset(20);
+    if (ui.button("保存", inner.cut_bottom(24))) {
         save();
         open = false;
     }
@@ -74,17 +77,27 @@ Esc、点击面板外或调用方按钮可关闭。自定义按钮要在同一�
 ## 4. `toast`
 
 ```cpp
-if (toast_left > 0) {
+// 引入 <chrono>，在帧回调外保存关闭时间。
+using Clock = std::chrono::steady_clock;
+Clock::time_point hide_at{};
+
+// 以下代码放在帧回调内。
+if (saved_this_frame) {
+    hide_at = Clock::now() + std::chrono::seconds(2);
+}
+
+const auto now = Clock::now();
+if (now < hide_at) {
     ui.toast("已保存", toast_box);
-    toast_left -= ui.frame_dt();
-    ui.request_animation_frame();
+    ui.request_frame_in(std::chrono::duration<float>(hide_at - now).count());
 }
 ```
 
 纯展示，位置与生命周期由调用方管理。默认 `popover_bg`、圆角 10、字号 13/500、
 左右内缩 14、阴影；无描边或左侧危险色条。Destructive 使用危险色文字。
 支持 `bg/fg/radius/font_size/variant/disabled`；文字超出盒子时裁剪。
-倒计时需要显式申请动画帧，条件结束后自动停止；持续显示的静态 toast 不需要重绘。
+定时关闭静态提示时，使用 `request_frame_in` 登记到期重绘。
+若中途因输入或动画提前绘制，按剩余时间重新登记，无需在整个倒计时期间持续刷新。
 `ui.repaint()` 是库内部入口，不对应用开放。帧回调外的一次性更新使用
 `ui.request_next_frame()`；后台线程更新使用 `win.wake()`，X11 的线程初始化要求见 [01](01-quickstart.md#5-窗口与主循环)。
 
@@ -92,7 +105,10 @@ if (toast_left > 0) {
 
 ```cpp
 ui.popover("排序", &open, trigger, aino::Vec2(200, 96), [&](const aino::Rect& c) {
-    if (ui.button("按名称", {c.x, c.y, c.w, 24})) open = false;
+    auto column = ui.vbox(c);
+    if (ui.button("按名称", column.next(24))) {
+        open = false;
+    }
 });
 ```
 
@@ -131,11 +147,14 @@ Esc 与面板外点击视为取消。它直接绘制，不铺黑色遮罩。
 
 ```cpp
 ui.drawer("详情", &open, panel, [&](const aino::Rect& c) {
-    if (ui.button("完成", {c.x, c.y, c.w, 24})) open = false;
+    auto column = ui.vbox(c);
+    if (ui.button("完成", column.next(24))) {
+        open = false;
+    }
 });
 ```
 
-面板位置和大小由 `box` 决定；保留 `side` 参数供已有代码使用，但不会自动摆放面板。
+面板位置和大小由 `box` 决定。要从右侧展开，请让 `box.right()` 对齐窗口右边缘。
 内容回调直接执行，并裁剪到内容区。标题行高 `max(fs + 32, 54)`、默认内边距 20、面板圆角 10。
 没有隐式位移动画、遮罩或不可见关闭热区。关闭由 Esc、外部点击或可见内容按钮触发。
 

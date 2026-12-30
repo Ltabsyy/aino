@@ -1,5 +1,8 @@
 # 16 Android 适配分析
 
+本文保留 2026-11-26 的移植分析、阶段计划和当时的验收记录。文中的行号、候选示例和待办项以该时间点为准。
+当前入口为 [mobile_gallery.cpp](../../android/mobile_gallery.cpp)，软键盘、输入法与触摸行为见 [Android 接入](../wiki/16-android.md)。
+
 > 状态：**P0 + P1（软键盘）已实施并过真机验收**（2026-11-26，OPPO PJE110 / Android 16 / arm64-v8a）。
 > 已落地：`AINO_PLATFORM_ANDROID` 后端（§8.22）、`WindowConfig::native_surface/render_scale`、
 > AFontMatcher+FreeType 文字、触摸→鼠标/滚轮映射（方向锁：横拖保留按压、竖拖滚动）、

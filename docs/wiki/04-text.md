@@ -1,8 +1,8 @@
 # 04 · 文本类组件
 
 前五节为纯展示组件，都不响应交互、不返回 bool、不占焦点。
-它们的共同点是都走 `draw_text`，所以 `wrap` / `line_gap` / `align` / `valign` / `italic`
-全部生效。
+`label`、`heading`、`subheading` 和 `muted_text` 把 `wrap`、`line_gap`、
+`align` 和 `valign` 传给 `draw_text`。`code_text` 自行设置底色和文字样式。
 
 ```cpp
 void label      (const std::string& text, const Rect& box, const Style& st = Style());
@@ -12,8 +12,7 @@ void muted_text (const std::string& text, const Rect& box, const Style& st = Sty
 void code_text  (const std::string& text, const Rect& box, const Style& st = Style());
 ```
 
-这五个组件的区别**只在默认字号/字重/前景色**（`code_text` 另外多一层底衬块），
-其余行为完全一致。
+`Style::italic` 是预留标志，当前文字后端不据此改变字形。
 
 ---
 
@@ -28,15 +27,20 @@ void code_text  (const std::string& text, const Rect& box, const Style& st = Sty
 | 对齐 | `Style` 里的 `align`/`valign`（默认 `Left` / `Middle`） |
 
 **生效的 Style 属性**：
-`fg` `muted` `font_size` `font_weight` `italic` `align` `valign` `wrap` `line_gap`
+`fg` `muted` `font_size` `font_weight` `align` `valign` `wrap` `line_gap`
 
 **不读的属性**：`bg` `border_*` `radius` `pad_*` `placeholder` `variant` `disabled`
 （正文文字没有底和框，这些字段对它没有意义）
 
 ```cpp
-ui.label("正文内容", {24, 24, 320, 22}, aino::Style().left());
-ui.label("次要说明", {24, 50, 320, 20}, aino::Style().muted_text());
-ui.label(段文, box, aino::Style().wrap_text().line_spacing(3.0f));
+auto col = ui.vbox(area, 4);
+ui.label("正文内容", col.next(22));
+ui.label("次要说明", col.next(20), aino::Style().muted_text());
+aino::Style paragraph;
+paragraph.wrap_text();
+paragraph.line_spacing(3.0f);
+const float height = ui.text_height(text, col.rest().w, paragraph);
+ui.label(text, col.next(height), paragraph);
 ```
 
 > `label` 的 `align` 默认是 `Left`，且**不置 `align_set`**。
@@ -94,7 +98,9 @@ ui.label("正文……", col.next(22.0f), aino::Style().left());
 **它不吃 `muted` 标志**（本来就是次要色，再吃一次没有意义）。
 
 ```cpp
-ui.muted_text("单头文件 · 零第三方依赖", col.next(18.0f), aino::Style().font(11.0f).left());
+aino::Style note;
+note.font(11);
+ui.muted_text("单头文件 · CPU 光栅化", col.next(18), note);
 ```
 
 常用于：辅助说明、时间戳、单位、空状态提示、表单字段的补充解释。
@@ -137,8 +143,10 @@ ui.code_text(std::to_string(count), col.next(30.0f));   // 数字用底衬块更
 
 ```cpp
 // 高度先算后排 —— 它不会自己长高
-const float h = ui.code_block_height(src, aino::Style().font(13.0f));
-ui.code_block(src, {x, y, 620.0f, h}, aino::Style().font(13.0f));
+aino::Style code;
+code.font(13);
+const float h = ui.code_block_height(src, code);
+ui.code_block(src, col.next(h), code);
 ```
 
 | 项 | 默认值 |
@@ -155,9 +163,8 @@ ui.code_block(src, {x, y, 620.0f, h}, aino::Style().font(13.0f));
 | 行号与代码之间 | 留白分隔，无竖线 |
 
 它走的是**等宽通道**（`TextRenderer::measure_mono` / `draw_mono`），不经过 `draw_text`。
-三个后端都实现了它：Windows 用 Consolas（`CreateFontW` 的 `FIXED_PITCH|FF_MODERN`），
-macOS 用 `Menlo`，Linux 用 fontconfig 的 `monospace`。后端不实现也编得过 —— 基类会
-退化成比例字体、列对不齐，总比整块文字消失好。
+默认等宽字体在 Windows 上用 Consolas，macOS 上用 Menlo，Linux 和 Android
+上匹配 `monospace`。可通过 `Theme::font_family_mono` 指定家族。
 
 ### 6.1 它不滚动，也不折行
 
@@ -166,8 +173,13 @@ macOS 用 `Menlo`，Linux 用 fontconfig 的 `monospace`。后端不实现也编
 - **不滚动**：`box.h` 装得下几行就画几行，多出来的直接裁掉（`cap = (box.h - 12) / 行高`）。
 - **不折行**：一行画到 `box.right() - 4` 就断，不会接第二行。长行要先自己切，或者给足宽度。
 
-想看整段就使用 `auto sc = ui.scroll(viewport, content_h)`。高度用 `code_block_height()` 算 ——
-它和 `code_block()` 共用同一个行高公式，手填数字迟早对不上。
+显示长代码时，先用 `code_block_height()` 计算总高度，再按滚动偏移定位代码块。
+
+```cpp
+const float content_h = ui.code_block_height(src);
+auto sc = ui.scroll(viewport, content_h);
+ui.code_block(src, {viewport.x, viewport.y - sc.y(), viewport.w, content_h});
+```
 
 ### 6.2 着色只做到「分块看得清」
 
@@ -175,8 +187,7 @@ macOS 用 `Menlo`，Linux 用 fontconfig 的 `monospace`。后端不实现也编
 **不做完整语法解析** —— 代码块是给人看的，认错一个标识符的类别没有后果；但字符串、注释、
 数字这三类必须正确。
 
-切段不只为了颜色：**同色相邻字符会合并**，一行几十次 GDI 调用能压到三五次。色板按背景亮度
-自动选两套，跟着 `theme` 走，不需要每次自己配七个颜色。
+同色相邻字符会合并，减少文字绘制调用。色板按背景亮度自动选择。
 
 ### 6.3 测量模式下它不会真画
 
@@ -186,8 +197,8 @@ macOS 用 `Menlo`，Linux 用 fontconfig 的 `monospace`。后端不实现也编
 if (impl->measure_on) { impl->measure_add(box); return; }
 ```
 
-少这一道，`begin_measure()` 期间整段代码会真画到屏幕上 —— 就是 0.3.4 修过的那类
-「测量留残影」。自己写的组件如果用 `draw_text` 之外的路径落像素，也要补同样的闸。
+自绘组件使用 `draw_text` 或 `draw_mono_text` 时，两者都会登记测量边界。
+等宽文字按实测字宽和行高计算，无需手动补一个矩形。
 
 ---
 
@@ -196,8 +207,10 @@ if (impl->measure_on) { impl->measure_add(box); return; }
 文本高度**不是自动的**，必须量：
 
 ```cpp
-// 这段文字在 380 宽下需要多高（与 draw_text 用的是同一套折行代码）
-float h = ui.text_height(long_text, 380.0f, aino::Style().wrap_text());
+aino::Style body;
+body.wrap_text();
+const float h = ui.text_height(long_text, col.rest().w, body);
+ui.label(long_text, col.next(h), body);
 
 // 单词宽度（用于 next_text 或自己算对齐）
 float w = ui.text_width("确定", 14.0f, 500);   // 字号 + 字重
@@ -219,31 +232,19 @@ float w = ui.text_width("确定", 14.0f, 500);   // 字号 + 字重
 
 ### 7.1 大块文本：折行结果有缓存
 
-折行是 O(字符数) 的逐字量宽。一段 20 万字的中文，**每帧重排一次就是 1.7ms**，
-而屏幕上其实只有几十行可见。所以 aino 在两层做了缓存：
+`text_height` 和 `draw_text` 共用折行结果。首次排版会缓存单字宽度，
+后续查找按文本内容、长度、可用宽度、字号、字重和 `wrap` 区分。
 
-| 层 | 键 | 命中成本 | 作用 |
-|---|---|---|---|
-| 单字宽度 | (字号, 字重, 码点) | 一次哈希 | 首次折行时每个字只问 GDI 一次 |
-| 整段折行 | (文本地址, 长度, 宽度, 字号, 字重, wrap) | 一次哈希 + 一次 `memcmp` | 静态文本每帧只查一次 |
-
-实测 20 万字（700px 宽）：**不缓存 1.66 ms → 命中 6.5 µs（约 250 倍）**。
-
-几个必须知道的细节：
-
-- **键里放的是文本地址，不是内容哈希**。内容哈希要遍历整串（20 万字约 200µs/帧），
-  每帧都付不起。地址在调用方的 `std::string` 不扩容时是稳定的；命中后用
-  `memcmp` 兜底校验，所以地址被复用（临时字符串落在同一个栈地址）也不会返回错的行。
-- **缓存有上限**，默认 6 MB，超了按「最久未用」淘汰。环境变量
-  `AINO_WRAP_BUDGET=<KiB>` 可调。20 万字的中文大约 1.6 MB 行文本，够放 3~4 段。
-- **只画可见的行**。`draw_text` 会按裁剪区把行区间算出来，跳过整行都在裁剪区外的
-  行——滚动区的长文档不会每帧把上万行都交给 GDI。
-- 改字号 / 改可用宽度 / 改 `wrap` 都会命中不同条目，不会串。**改字体家族**不会
-  自动清缓存（主题色变化是安全的，因为键里含字号）。
+- 短文本按全文计算哈希。超过 192 字节时取开头、中间和结尾各 64 字节计算哈希，
+  复用前再逐字节核对全文。因此每帧新建的相同字符串也能复用结果。
+- 切换 `font_family` 或 `font_family_mono` 时，`set_theme` 清空字宽和折行缓存。
+- 持久折行缓存默认 6 MiB，按最近使用顺序淘汰。`AINO_WRAP_BUDGET` 以 KiB 为单位，
+  临时布局与缓存的内存边界见 [10 性能](10-performance.md)。
+- 未旋转的多行文字只绘制与裁剪区相交的行。
 
 ```cpp
 // 想量一段长文的高度，直接用同一个缓存：
-float h = ui.text_height(long_doc, 700.0f, aino::Style().wrap_text());
+const float h = ui.text_height(long_doc, col.rest().w, body);
 ```
 
 ---
@@ -272,7 +273,8 @@ float h = ui.text_height(long_doc, 700.0f, aino::Style().wrap_text());
 |---|---|---|
 | Windows | DirectWrite 软件位图，GDI 兼容回退 | 优先 Segoe UI Variable Text / Segoe UI，CJK 缺字优先匹配语言对应的无衬线 UI 字体，再沿系统回退链查找 |
 | macOS | CoreText | 系统 UI 字体；等宽通道默认 Menlo |
-| Linux | FreeType + fontconfig，运行时加载 | 按 sans / monospace 匹配，缺字时沿 fontconfig 字体链查找；缺少动态库时回退 XFontSet |
+| Linux | FreeType + fontconfig，运行时加载 | 按 sans / monospace 匹配，缺字时沿 fontconfig 字体链查找。X11 还可回退到 XFontSet |
+| Android | AFontMatcher + FreeType | 使用系统字体，按字符匹配缺失字形，详见 [Android 接入](16-android.md) |
 
 `Theme::font_family` 和 `font_family_mono` 可指定字体族。字重由后端匹配字体字面，
 不同平台的字体、抗锯齿与字形覆盖可能不同。Linux 中文需要已安装的 CJK 字体，
@@ -294,7 +296,7 @@ Windows 的测量、光标位置与绘制共用 DirectWrite 排版，保留 DPI 
 Windows 使用 UTF-8 转换宽字符，非法序列使用替换字符。应用必须显式转换外部编码，
 不接受 ANSI 或混合编码字节作为文本 API 输入。
 
-Linux 文字在客户端后备缓冲内光栅化，再随窗口图像上屏。字体加载与兜底信息可用
+X11 文字在客户端后备缓冲内光栅化，再随窗口图像上屏。字体加载与兜底信息可用
 `AINO_X11_TRACE=1` 查看。窗口标题通过 EWMH 的 `_NET_WM_NAME/UTF8_STRING` 发送，
 与库内文本的字形渲染是不同路径。
 

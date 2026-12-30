@@ -1,10 +1,10 @@
 # aino Wiki
 
-正式教程以仓库中的源码与 API 为准；安装和构建从第一篇开始。
+第一次使用可以先构建[计数器](../../examples/counter.cpp)，了解 `+1` 和 `Reset` 如何共享计数。完整代码与命令见[快速开始](01-quickstart.md)。
 
 | 教程 | 内容 |
 | --- | --- |
-| [快速开始](01-quickstart.md) | 接入、构建、事件循环与多窗口 |
+| [快速开始](01-quickstart.md) | 计数器、构建、事件循环与多窗口 |
 | [样式与主题](02-style-and-theme.md) | Style、Theme、颜色与几何类型 |
 | [布局与滚动](03-layout.md) | Stack、滚动容器、虚拟列表与分栏 |
 | [文本](04-text.md) | 标签、说明、代码和文本缓存 |
@@ -23,40 +23,33 @@
 ## 开发约定
 
 仅在一个编译单元定义 `AINO_IMPLEMENTATION`；应用持有业务数据，控件按帧构建。
-`button()` 返回本帧点击，`input()` / `toggle()` 返回值是否改变。`select()` 返回是否提交选择。
+`button()` 返回本帧是否被激活，`input()` 和 `toggle()` 返回值是否改变。`select()` 返回是否提交选择。
 
 `Window`、`Ui` 和绘制操作留在 UI 线程；macOS 使用主线程。后台业务调用 `wake()`，
 并在窗口析构前退出。局部动画使用帧请求或 `request_frame_in()`，无需持续轮询。
 
-同组设置放在一张卡片内，说明在左、控件在右；长内容使用滚动区域。
+从父布局分配控件区域，只有布局 API 无法表达时才手写位置。
+同组设置放在一张卡片内，说明在左、控件在右。长内容使用滚动区域。
 示例样式留在各自 `.cpp`，尺寸和验证约定见 [AGENTS.md](../../AGENTS.md)。
 
 ### 1. 返回值按组件语义解释
 
-```cpp
-bool button(...);          // true = 本帧被点击
-bool input(...);           // true = 值发生了变化（不是"被点了一下"）
-bool tabs(...);            // true = 选中项变了
-```
-
-判断依据是「**用户意图是否改变了一个持久值**」：
-
 | 组件 | 返回值含义 |
 |---|---|
-| `button` `icon_button` `nav_item` | 本帧被点击（按下并在框内松开） |
+| `button` `icon_button` `nav_item` | 本帧被激活，例如在控件内按下并松开，或聚焦后按 Enter / 空格 |
 | `input` `checkbox` `toggle` `slider` `radio_group` `stepper` `rating` `textarea` | 值变了 |
 | `tabs` `segmented` | 选中索引变了 |
-| `select` | 本帧提交了选择，重复选择同一项也返回 true |
+| `select` `combobox` | 本帧提交了选择，重复选择同一项也返回 true |
 | `accordion` | 展开态变了 |
 | `menu` | 选中了某一项（同时写入 `*clicked_index`） |
-| `dialog` | 当前是否处于打开态（不是"刚刚关闭"） |
-| `item` `button_group` | 本帧被点击（`button_group` 同时写入 `*clicked_index`） |
+| `dialog` `sheet` `drawer` | 本帧是否绘制了打开的面板，关闭当帧仍可返回 true |
+| `item` `button_group` | 本帧被激活（`button_group` 同时写入 `*clicked_index`） |
 | `toggle_button` `toggle_group` `toggle_group_multi` | 值变了 |
-| `combobox` `calendar` `pagination` | 选中索引 / 日期 / 页码变了 |
-| `alert_dialog` | **本帧是否点了确认**（不是"是否打开"） |
+| `calendar` | 本帧选中日期或翻月 |
+| `pagination` | 页码改变 |
+| `alert_dialog` | 本帧是否确认操作 |
 | `context_menu` | 选中了某一项（同时写入 `*clicked_index`） |
 | `popover` | 当前是否处于打开态 |
-| `drawer` | 当前是否处于打开态（点"关闭"那一帧仍然是 true） |
 | `menubar` | 选中了哪个顶级菜单的哪一项（`MenuPick`，没选到就 `valid()` 为假） |
 | `split_pane` | 分隔线位置变了（拖动中每帧都可能是 true） |
 | `field` `empty_state` `code_block` `hover_card` `toast` `tooltip` | 无返回值 |
@@ -70,9 +63,10 @@ bool tabs(...);            // true = 选中项变了
 组件读到一个「未设置」的字段就用自身或主题默认值，精确规则见 [02](02-style-and-theme.md)。
 
 ```cpp
-ui.button("保存", box);                             // 使用主题默认
-ui.button("保存", box, Style().primary());          // 显式指定变体
-ui.button("保存", box, Style().primary().corner(6));// 变体 + 覆盖圆角
+aino::Style save_style;
+save_style.primary();
+save_style.corner(6);
+ui.button("保存", box, save_style);
 ```
 
 `Color::none()` 与 `Color::black()` 不同：前者是「没设置」，后者是「黑色」。

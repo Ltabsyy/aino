@@ -37,7 +37,9 @@ sudo apt install libwayland-client0 libwayland-cursor0 libxkbcommon0 \
 只匹配 DejaVu Sans 通常表示未安装 CJK 字体。安装后重启应用以重建回退链。
 缺字时显示字体的缺字标记，并向 stderr 报告一次，不静默隐藏文字。
 
-`WAYLAND_DISPLAY` 和 `XDG_RUNTIME_DIR` 必须指向当前桌面会话；远程登录的纯终端通常没有该会话。
+应用通过 `wl_display_connect(nullptr)` 连接当前会话。通常由桌面设置 `XDG_RUNTIME_DIR` 和
+`WAYLAND_DISPLAY`，后者未设置时默认连接 `wayland-0`。远程登录的纯终端通常没有该会话。
+合成器需要提供 `wl_compositor` v4 或更高版本、`wl_shm` 和稳定版 xdg-shell。
 连接失败或必要运行库缺失时 `Window::ok()` 返回 false，并向 stderr 写出原因。
 
 ## 窗口、缩放与调度
@@ -63,6 +65,7 @@ frame callback 控制呈现节奏，等待 compositor 时不忙等；按键重�
 
 ## 输入与剪贴板
 
+输入需要合成器提供 `wl_seat` v5 或更高版本。
 键盘使用 compositor 发来的 xkb keymap，支持布局、修饰键、Compose/死键及系统重复速率。
 失焦或设备移除时清理按住状态。鼠标支持按钮、双击、拖动、垂直滚轮/触控板滚动与主题光标。
 
@@ -71,7 +74,8 @@ compositor 提供 text-input-v3 时，输入框发送光标矩形、密码/多�
 没有 v3 协议时仍能使用 xkb 文本与 Compose，但不承诺系统 CJK 输入法可用。
 目前未提供 surrounding-text、上下文删除、预编辑内部选区或触屏输入。
 
-剪贴板通过 `wl_data_device` 交换 UTF-8 文本，使用 `request_clipboard()` / `try_set_clipboard()`。
+剪贴板需要 `wl_data_device_manager` v3 或更高版本，通过 `wl_data_device` 交换 UTF-8 文本。
+使用 `request_clipboard()` 异步读取，`try_set_clipboard()` 尝试写入。
 系统要求有效的输入 serial 和键盘焦点；没有权限时写入返回 false，调用方不能据此删除原选区。
 接收与发送都有 32 MiB 大小上限及 2 秒期限，超时/断管不会提交部分粘贴数据。
 异步读取通过 socket 可读事件及期限接入多窗口主循环，等待期间所有窗口继续响应。
@@ -111,5 +115,7 @@ Terminal=false
 
 排障可使用 `WAYLAND_DEBUG=1` 查看协议，`AINO_WAYLAND_TRACE=1` 查看字体路径。
 检查纯 Wayland 时清除 `DISPLAY`，并用 `ldd` 确认应用未链接 libX11。
-日常 CI 单独编译 Wayland 的六个示例；这不能替代真实 GNOME/KDE/wlroots 桌面、
-CJK 输入法、跨应用剪贴板及混合 DPI 多屏验收。平台边界见[能力矩阵](14-platform-status.md)。
+日常 CI 单独编译原生 Wayland 示例，安装 CMake 包并编译使用该包的独立项目。
+发布验收还会在无头 Weston 下检查协议、后台唤醒、窗口、绘制和多编译单元链接。
+GNOME、KDE、wlroots 桌面上的 CJK 输入法、跨应用剪贴板和混合 DPI 多屏仍需实机验证。
+平台边界见[能力矩阵](14-platform-status.md)。

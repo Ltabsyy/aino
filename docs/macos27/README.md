@@ -16,13 +16,13 @@
 
 - 正文 13，标题 22/700，副标题 15/600；Medium 控件高度 24。
 - 五档高度 16/20/24/28/36；开关宽高 36×16、44×20、54×24、64×28、80×36。
-- 系统符号由 Windows 的 Segoe Fluent Icons/MDL2、macOS 的 SF Symbols 提供，X11 使用 Unicode 回退。
+- Windows 使用 Segoe Fluent Icons / MDL2，macOS 使用 SF Symbols。Linux 的 X11 和 Wayland 使用桌面图标主题，Android 用基础图元生成图标掩膜。
 - 背景材质通过 `backdrop_blur/glass` 近似；没有液态玻璃的折射与色散。
 - 深色工具栏、侧栏和窗口背景统一为 `#1E1E1E`；下方原始表格中的 Title Bar `#3C3C3C` 是资料值。
-- `Theme::set_tint()` 同步强调色及兼容字段，普通页签采用淡底，分段选择采用凹槽与强调色选中段。
+- `Theme::set_tint()` 同步强调色、前景、焦点环和表格选中行颜色，普通页签采用淡底，分段选择采用凹槽与强调色选中段。
 - 面板、表格与提示默认减少边框；对话框无全屏黑色遮罩，操作按钮采用圆角。
-- 画廊固定侧栏 252、工具栏高 60，17 个分类、48 张卡片，连续滚动与搜索。
-- 图元示例单独展示几何、透明合成、阴影、裁剪、变换、文字、系统图标与背景模糊。
+- [组件画廊](../../examples/gallery.cpp) 含 17 个分类、48 张卡片。宽屏侧栏宽 252，窗口宽度不超过 900 时改用抽屉。标题区根据文字高度排版。
+- [计数器](../../examples/counter.cpp) 展示单张浅色卡片与等宽按钮。[侧栏示例](../../examples/sidebar_demo.cpp) 展示分组设置与主题切换。
 
 完整主题字段见 [02](../wiki/02-style-and-theme.md)，组件见 [06](../wiki/06-interactive.md)，
 浮层见 [08](../wiki/08-overlays.md)，图元见 [09](../wiki/09-primitives.md)。

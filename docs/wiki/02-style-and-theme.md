@@ -64,12 +64,12 @@ struct Rect { float x, y, w, h; };
 | `expand(d)` / `outset(d)` | 向外扩张（= `inset(-d)`） |
 | `cut_left(n)` | **切走**左边 n 宽，自身左边界右移、宽度减小，返回切下的那块 |
 | `cut_right(n)` / `cut_top(n)` / `cut_bottom(n)` | 同上，其余三个方向 |
-| `pad(dx, dy)` | 同 `inset`，语义化别名 |
 | `center_y(h)` / `center_x(w)` | 在本盒子里**跨轴居中**一个 h 高 / w 宽的盒子，另一根轴照抄 |
 | `center(w, h)` | 居中一个 w×h 的盒子 |
 | `intersect(other)` | 交集；不相交时宽高都为 0（`empty()` 为真） |
 
-`cut_*` 是手写坐标时最省事的工具（会修改自身），`inset/offset/center_*` 是纯函数。
+`cut_*` 从边缘分配空间并修改原矩形，调用前要确认剩余宽高足够，它不会自动限制切下的尺寸。
+`inset`、`offset` 和 `center_*` 返回新矩形，保留原矩形。
 `center_y/center_x` 专治「布局器切出来的盒子比控件大」：hbox 的横切片是整行高，
 往里放一个方形按钮或一行文字时，别再写 `r.y + 17` 这种常量（行高一改就偏）。
 
@@ -81,12 +81,14 @@ enum class VAlign { Top, Middle, Bottom };
 enum class Cursor { Arrow, Hand, IBeam, ResizeH, ResizeV, Text };
 
 enum Key {
+    KEY_NONE = 0,
     KEY_BACKSPACE = 8, KEY_TAB = 9, KEY_ENTER = 13, KEY_ESC = 27, KEY_SPACE = 32,
     KEY_DELETE = 127,
     KEY_LEFT = 0x1000, KEY_RIGHT, KEY_UP, KEY_DOWN,
     KEY_HOME, KEY_END, KEY_PAGEUP, KEY_PAGEDOWN,
     KEY_SHIFT, KEY_CTRL, KEY_ALT, KEY_SUPER,
-    KEY_F1 ... KEY_F12, KEY_COUNT
+    KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6,
+    KEY_F7, KEY_F8, KEY_F9, KEY_F10, KEY_F11, KEY_F12, KEY_COUNT
 };
 ```
 
@@ -112,8 +114,13 @@ const aino::Input& in = ui.input();
 | `wheel` | 本帧滚轮增量，向上为正 |
 | `down[3]` / `pressed[3]` / `released[3]` | 下标 0/1/2 分别为左/右/中键；按住 / 本帧按下 / 本帧抬起 |
 | `double_click` / `click_count` | 双击标志 / 连击次数 |
-| `key_down[]` / `key_pressed[]` | 按键状态（索引用 `KEY_*`） |
-| `text_input` | 本帧输入的 UTF-8 文本（已过滤控制字符） |
+| `key_down[]` / `key_pressed[]` | 当前是否按住 / 本帧是否首次按下，用 `KEY_*` 作下标 |
+| `key_repeat[]` / `key_times(k)` | 本帧自动重复次数 / 本帧首次按下与重复次数之和 |
+| `key_hit(k)` | 本帧有首次按下或自动重复 |
+| `ctrl_of(k)` / `shift_of(k)` / `alt_of(k)` | 本帧首次按下该键时的修饰键状态 |
+| `text_input` | 本帧提交的 UTF-8 文本，可能包含 Tab |
+| `text_edits` | 按到达顺序保存输入法提交和删除周边文本的操作 |
+| `pointer_hover` / `touch_scrolling` | 当前指针能否悬停 / 触摸是否已进入滚动 |
 | `shift()/ctrl()/alt()/super()` | 修饰键快捷判断 |
 | `mouse_drag_start` / `dragging` | 拖拽起点 / 是否在拖 |
 
@@ -128,16 +135,16 @@ const aino::Input& in = ui.input();
 |---|---|---|---|
 | `bg` | `Color` | `none()` | 填充色；按钮的 hover 保持此色，press 按亮度派生 |
 | `fg` | `Color` | `none()` | 前景色（文字/图标） |
-| `border_color` | `Color` | `none()` | 描边色；设了它且 `border_width<=0` 时会自动补成 1px |
+| `border_color` | `Color` | `none()` | 描边色。按钮在未指定线宽时默认补 1，显式设置 0 可关闭描边 |
 | `border_width` | `float` | `-1.0f` | 描边宽度；`<0` = 用组件默认（多数是 0 或 1） |
 | `radius` | `float` | `-1.0f` | 圆角；`<0` = 用主题对应组件的默认圆角 |
 | `pad_x` | `float` | `-1.0f` | 水平内边距（`input`/`table`/`nav_item` 等读取；不统一作用于所有控件） |
-| `pad_y` | `float` | `-1.0f` | 垂直内边距（主要 `textarea` 读） |
+| `pad_y` | `float` | `-1.0f` | 垂直内边距，供 `button` 和 `textarea` 使用 |
 | `font_size` | `float` | `-1.0f` | 字号；`<=0` = 用组件/主题默认 |
 | `font_weight` | `int` | `-1` | 字重 100..900；`<=0` = 默认；`>=600` 走粗体字面 |
-| `italic` | `bool` | `false` | 斜体 |
+| `italic` | `bool` | `false` | 预留斜体标志，当前文字后端不据此改变字形 |
 | `disabled` | `bool` | `false` | 禁用交互并降低透明度；按钮表面/描边为 55%、标签为 45%，其它组件见各篇 |
-| `variant` | `int` | `-1` | 语义变体 `0..5`；`-1` = 由组件决定默认 |
+| `variant` | `int` | `-1` | 语义变体 `0..6`，`-1` 表示由组件决定默认值 |
 | `align` | `Align` | `Left` | 水平对齐 |
 | `valign` | `VAlign` | `Middle` | 垂直对齐 |
 | `align_set` | `bool` | `false` | 区分「用户显式指定」与「组件默认」—— 组件靠它决定要不要强制居中 |
@@ -151,8 +158,20 @@ const aino::Input& in = ui.input();
 | `row_sep` | `bool` | `false` | 条目行底分隔线 |
 | `blur_radius` | `float` | `-1` | `glass()` 的背景模糊半径 |
 | `press_scale` | `float` | `1.0f` | 按下时整体缩放，`1.0` = 不缩放 |
+| `identity` | `uint64_t` | `0` | 控件的稳定 ID。0 表示使用控件默认的身份规则 |
 
-### 2.1 链式方法
+### 2.1 设置样式
+
+样式方法会修改当前对象并返回引用。可以逐行设置属性，再把样式传给组件。
+
+```cpp
+aino::Style title;
+title.font(26);
+title.semi_bold();
+title.center();
+
+ui.heading("设置", title_box, title);
+```
 
 | 方法 | 等价于 | 说明 |
 |---|---|---|
@@ -168,7 +187,7 @@ const aino::Input& in = ui.input();
 | `semi_bold()` | `font_weight = 600` | 半粗 |
 | `medium()` | `font_weight = 500` | 中等 |
 | `normal_weight()` | `font_weight = 400` | 常规 |
-| `italicized()` | `italic = true` | 斜体 |
+| `italicized()` | `italic = true` | 设置预留的斜体标志 |
 | `left()` / `center()` / `right()` | `align = ...; align_set = true` | 水平对齐，**会置 `align_set`** |
 | `top()` / `middle()` / `bottom()` | `valign = ...; valign_set = true` | 垂直对齐 |
 | `muted_text()` | `muted = true` | 前景用 muted 色 |
@@ -178,6 +197,7 @@ const aino::Input& in = ui.input();
 | `row_lines()` | `row_sep = true` | 条目分隔线 |
 | `blur(b)` | `blur_radius = b` | 材质模糊半径 |
 | `scale_on_press(s)` | `press_scale = s` | 按压缩放 |
+| `id(value)` | `identity = value` | 使用稳定的非零 ID，见 [06 交互](06-interactive.md) |
 | `wrap_text(v = true)` | `wrap = v` | 自动折行 |
 | `line_spacing(g)` | `line_gap = g` | 行距 |
 | `animate(v = true)` | `animated = v` | spinner 显式持续播放；skeleton 仍只在悬停时推进 |
@@ -202,7 +222,7 @@ Style().standard()     // 6 Standard    中性实心表面
 | `Secondary` | `fill2` | `label` | — | hover = `fill2`；press = `fill_press` |
 | `Outline` | `fill2` | `label` | `separator` 1px | hover = `fill2`；press = `fill_press` |
 | `Ghost` | 透明 | `label` | — | hover = `fill3`；press = `fill2` |
-| `Destructive` | `fill2` | `destructive` | — | hover = `fill2`；press = `fill_press` |
+| `Destructive` | `fill2` | `red` | — | hover 保持 `fill2`，按下使用 `fill_press` |
 | `Link` | 透明 | `tint` | — | 始终无填充 |
 | `Standard` | `fill_hover.over(control_bg)` 中性实心填充 | `label` | 无默认描边或顶部高光 | hover 保持底色；press = `fill_press.over(底色)` |
 
@@ -233,8 +253,7 @@ variant 决定 base/fg/border
   → st.radius 覆盖 radius
 ```
 
-也就是说 `Style().primary().background(red)` 得到的是**红底 + primary 的前景色**，
-危险操作使用 `Style().destructive()`，它使用中性底和红字。
+在 `primary()` 后调用 `background(red)` 会得到红底和主按钮的前景色。危险操作可用 `destructive()`，它使用中性底和红字。
 
 ---
 
@@ -252,7 +271,7 @@ variant 决定 base/fg/border
 | `fill/fill2/fill3/fill4/fill5` | 黑 / 白，alpha 26/20/13/8/5 | 五级叠加填充 |
 | `fill_hover/fill_press` | 黑 / 白，alpha 38/44 | 状态填充 |
 | `window_bg` | `#FFFFFF` / `#1E1E1E` | 窗口背景 |
-| `control_bg` | `#FFFFFF` / `#1E1E1E` | 控件表面 |
+| `control_bg` | `#FFFFFF` / `#282828` | 控件表面 |
 | `sidebar_bg/title_bg` | `#EAEAEA` / `#1E1E1E` | 侧栏和工具栏 |
 | `popover_bg/tooltip_bg` | `#F6F6F6` / `#282828` | 浮层表面 |
 | `separator` | 黑 / 白 alpha 26 | 分隔线 |
@@ -339,24 +358,20 @@ win.set_theme(t);
 `disabled`（除纯展示类外）、`radius`、`bg`、`fg`、`border_color`、`border_width`、
 `font_size`、`font_weight`、`align`、`valign`、`muted`、`variant`。
 
-其中 `align`/`valign` 的生效方式分两种：
-
-- `button` / `badge` / `icon_button` / `kbd`：**默认居中**，只有你显式调
-  `.left()` / `.top()` 时才会改（靠 `align_set` / `valign_set` 判断）。
-- `label` / `input` / `table` 等：直接沿用 `Style` 里的值。
+`label` 沿用 `Style` 的对齐方式，默认靠左、垂直居中。`button` 默认居中，
+调用 `left()`、`top()` 等方法可以更改对齐。`badge`、`icon_button` 和 `kbd`
+固定居中。`input` 中的文字固定靠左、垂直居中。
 
 ### 4.2 部分组件才读的
 
 | 字段 | 读取它的组件 |
 |---|---|
-| `pad_x` | `input` `textarea` `nav_item` `table` `dialog` `alert` `item` `toggle_button` 等；`select`、`menu` 使用内部固定间距 |
-| `pad_y` | `textarea` |
-| `placeholder` | `input` `textarea` `select` |
-| `wrap` | `label` `heading` `subheading` `muted_text` `code_text` `alert` `dialog`（经 `draw_text`） |
-| `line_gap` | 同上 |
-| `press_scale` | `button` `icon_button` `nav_item` |
+| `pad_x` | `button` `input` `textarea` `nav_item` `table` `dialog` `alert` `item` `toggle_button` `menu` 等 |
+| `pad_y` | `button` `textarea` |
+| `placeholder` | `input` `textarea` `select` `combobox` `image_well` 等 |
+| `wrap` / `line_gap` | `draw_text` `label` `heading` `subheading` `muted_text`。`alert` 与 `dialog` 的正文使用组件内部的折行设置 |
+| `press_scale` | `button` |
 | `animated` | `spinner` `skeleton` |
-| `italic` | `draw_text` 支持，`label` 系列与 `nav_item` 会透传 |
 
 ### 4.3 组件的默认值表
 
@@ -368,11 +383,15 @@ win.set_theme(t);
 
 控件与示例优先使用 `SystemIcon`。Windows 使用 Segoe Fluent Icons，缺失时尝试
 Segoe MDL2 Assets；macOS 使用 SF Symbols；X11/Wayland 使用系统图标主题的 symbolic 图标。
-不需要第三方图标字体。
+Android 使用基础图元绘制符号。各平台均不需要第三方图标字体。
 
 ```cpp
-const aino::Rect box(24, 24, 24, 24);
-if (ui.button("", box, aino::Style().ghost())) win.close();
+auto toolbar = ui.hbox(toolbar_box, 8);
+const auto slot = toolbar.next(24);
+const auto box = slot.center_y(24);
+if (ui.button("", box, aino::Style().ghost())) {
+    win.close();
+}
 ui.system_icon(aino::SystemIcon::Close, box.inset(4), ui.theme().label);
 ```
 

@@ -14,13 +14,27 @@
 | 选择与数值 | `checkbox`、`toggle`、`slider`、`tabs`、`segmented`、`select`、`radio_group`、`stepper`、`rating`、`toggle_group`、`toggle_group_multi`、`combobox`、`calendar`、`color_well`、`color_picker` | [06 交互](06-interactive.md) |
 | 展示与条目 | `avatar`、`spinner`、`alert`、`breadcrumb`、`kbd`、`accordion`、`table`、`sparkline`、`bars`、`item`、`empty_state`、`pagination`、`image_well` | [07 展示](07-display.md) |
 | 浮层 | `tooltip`、`menu`、`dialog`、`sheet`、`toast`、`popover`、`hover_card`、`alert_dialog`、`drawer`、`context_menu`、`menubar` | [08 浮层](08-overlays.md) |
-| 布局 | `vbox`、`hbox`、`scroll`、`scroll_offset`、`split_pane`、`aspect_rect` | [03 布局](03-layout.md) |
-| 绘图与材质 | 几何图元、渐变、阴影、裁剪、文字度量、`system_icon`、`backdrop_blur`、`glass` | [09 图元](09-primitives.md) |
+| 布局 | `vbox`、`hbox`、`scroll`、`scroll_offset`、`scroll_to_index`、`scroll_visible`、`scroll_bar`、`split_pane`、`begin_measure`、`end_measure` | [03 布局](03-layout.md) |
+| 绘图与材质 | `fill_polygon` 等几何图元、渐变、阴影、裁剪、文字度量、`draw_image`、`aspect_rect`、`system_icon`、`backdrop_blur`、`glass`、`GlassPanel` | [09 图元](09-primitives.md) |
 | 动画与变换 | `tween`、`tween_color`、`fade`、`smooth`、`push_transform`、`pop_transform` | [11 动画](11-motion.md) |
+| 按需重绘 | `request_animation_frame`、`request_frame_in`、`request_next_frame`、`Window::wake` | [11 动画](11-motion.md) |
+| 控件状态 | `state_scope`、`release_state_scope` | [10 性能](10-performance.md) |
 
 `card()` 是 `panel()` 的语义别名。`toggle()` 是开关，`toggle_button()` 是保留按下态的按钮。
 `button_group()` 表示动作组；单选组使用 `toggle_group()`，多选组使用 `toggle_group_multi()`。
 `menu()` 返回动作选择，`select()` 保存当前选中项，`combobox()` 另支持搜索。
+
+## 可运行的示例
+
+| 源码 | 适合查看的内容 |
+|---|---|
+| [counter.cpp](../../examples/counter.cpp) | 浅色卡片，纵向布局和等宽的 `+1`、`Reset` 按钮 |
+| [sidebar_demo.cpp](../../examples/sidebar_demo.cpp) | 侧栏导航、设置分组与主题切换 |
+| [gallery.cpp](../../examples/gallery.cpp) | 控件用法、组合示例和响应式布局 |
+| [function_viewer.cpp](../../examples/function_viewer.cpp) | 自绘坐标轴、曲线与交互 |
+| [mobile_gallery.cpp](../../android/mobile_gallery.cpp) | Android 触摸操作和移动端布局 |
+
+桌面示例构建见 [快速开始](01-quickstart.md)，移动端见 [Android 接入](16-android.md)。
 
 ## Gallery 中的组合示例
 
@@ -39,7 +53,7 @@
 | Markdown 卡片 | 展示应用组织的文本内容，核心库不含 Markdown 解析器 |
 | 工具栏、侧栏 | 由按钮、导航条目、布局器与系统图标组合 |
 | 虚拟列表 | 滚动容器配合可见区计算，只绘制可见行 |
-| 新建素材子窗口 | 画廊负责窗口线程、状态同步与结果回填；Windows 已实测，Cocoa 不支持据此推断后台建窗 |
+| 新建素材子窗口 | 在同一 UI 线程创建窗口，通过 `set_frame_callback` 登记绘制回调，由主窗口的 `run` 驱动并收集结果 |
 
 公开 API 未出现在 Gallery 中不代表废弃。完整参数和限制见对应章节，
 不要用卡片文案推断库已提供解析器、文件拖放、系统颜色选择器等能力。
@@ -52,7 +66,10 @@
 - `image_well` 是展示占位，`color_well` 只报告点击；文件选择、拖放与系统颜色面板由应用接入。
 - Linux/macOS 后端的已知限制见 [平台支持](14-platform-status.md)。
 
-## 检查工具
+## 发布检查与性能采样
+
+日常修改只编译受影响的目标，按需查看界面。发布时的回归检查与单独发起的性能采样见
+[工具说明](../../tools/README.md)。
 
 | 入口 | 用途 |
 |---|---|
@@ -64,5 +81,5 @@
 | `tools/shot_pages.py` | 更新按分类截图，需人工检查文字和布局 |
 | `tools/child_window.py` | Windows 素材子窗口的创建、取消与回填 |
 
-IME、字体、终端字节回放与光栅基准等专项工具保留在 `tools/probe/`，
+IME、字体与光栅基准等专项工具保留在 `tools/probe/`，
 其中真实键盘和输入法检查需要人工运行，不放入默认回归。

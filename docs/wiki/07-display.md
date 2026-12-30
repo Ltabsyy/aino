@@ -1,6 +1,6 @@
 # 07 · 展示类组件
 
-展示组件，以及可交互的折叠标题、条目与分页控件。
+本篇介绍展示组件、可交互的折叠标题、条目与分页控件。示例中的 `col` 是父容器的纵向布局。
 未交互、未显式启用动画时保持静止；spinner 默认悬停才转，`.animate()` 可显式持续播放。
 
 ```cpp
@@ -27,7 +27,7 @@ void bars      (const std::vector<float>& values, const Rect& box, const Style& 
 | 底色 | `st.bg` → 否则 `theme.fill`（10% 叠加填充） |
 | 字号 | `st.font_size` → 否则 `d * 0.42`（随直径缩放） |
 | 字重 | 600（固定） |
-| 前景 | `st.fg` → 否则按与窗口背景合成后的亮度选 `foreground` / 白色 |
+| 前景 | `st.fg` → 否则按与窗口背景合成后的亮度选 `theme.label` / 白色 |
 | 描边 | **默认 1px `theme.separator`**；`st.border_width` 可改粗细（写 0 关掉），`st.border_color` 改色 |
 
 **生效的属性**：`bg` `fg` `border_color` `border_width` `font_size` `disabled`
@@ -35,12 +35,13 @@ void bars      (const std::vector<float>& values, const Rect& box, const Style& 
 取的是文本的**第一个码点**（不是第一个字节，所以中文不会被截半）。空串显示 `?`。
 
 ```cpp
-ui.avatar("张伟", {24, 24, 48, 48});
-ui.avatar("A",    {24, 24, 40, 40}, aino::Style().background(aino::Color::hex(0x2563EB)));
-ui.avatar("李",   {24, 24, 48, 48}, aino::Style().stroke(2, aino::Color::hex(0xFFFFFF)));
+auto row = col.hbox(48, 12);
+ui.avatar("张伟", row.next(48));
+ui.avatar("A", row.next(40), aino::Style().background(aino::Color::hex(0x2563EB)));
+ui.avatar("李", row.next(48), aino::Style().stroke(2, aino::Color::white()));
 ```
 
-`box` 不是正方形时按**最小边**取直径并居中，所以传 `{24,24,48,40}` 也不会变椭圆。
+上面第二个头像分到 40×48 的空间，组件用短边作直径，绘制一个居中的圆。
 
 默认描边保证浅色容器中的轮廓可辨。使用 `Style().stroke(0, aino::Color::none())` 可关闭。
 
@@ -55,7 +56,7 @@ ui.avatar("李",   {24, 24, 48, 48}, aino::Style().stroke(2, aino::Color::hex(0x
 | 旋转弧色 | `theme.tint` |
 | 线宽 | `max(1.5, d * 0.12)` |
 | 半径 | `d * 0.5 - 1.5` |
-| 最小尺寸 | 6px（更小直接不画） |
+| 最小尺寸 | 短边须大于 6 个逻辑单位 |
 | 角速度 | `4.6 rad/s`（约 0.73 圈/秒） |
 | 拖尾 | 整圈连续 alpha，最暗处保留 14%，无断开的端点 |
 
@@ -68,12 +69,12 @@ ui.avatar("李",   {24, 24, 48, 48}, aino::Style().stroke(2, aino::Color::hex(0x
 
 ### 什么时候转
 
-默认**只在鼠标悬停时转**。静止页面不吃 CPU 是 aino 的头号承诺，而 spinner 常常
-只是"这里在加载"的静态标识 —— 一个永远在转的圈会让整页从 0 帧变成 40fps。
+默认只在鼠标悬停时转。调用 `animate()` 后，无需悬停即可播放。
+组件禁用、完全滚出裁剪区，或当前层的指针输入被浮层阻挡时，组件暂停播放。
 
 ```cpp
 ui.spinner(box);                             // 悬停才转（默认）
-ui.spinner(box, aino::Style().animate());    // 无论鼠标在哪都转
+ui.spinner(box, aino::Style().animate());    // 无需悬停
 ui.spinner(box, aino::Style().background(aino::Color::hex(0x16A34A)));   // 绿色
 ```
 
@@ -100,7 +101,7 @@ ui.spinner(box, aino::Style().background(aino::Color::hex(0x16A34A)));   // 绿�
 | `pad_x` | **12**（同时用于垂直内边距） |
 | 字号 | `theme.font_size` |
 | 符号 | 系统符号：`info.circle`（中性 50%）/ `exclamationmark.triangle`（系统红） |
-| 标题 | 600 字重，色 `foreground`（**不因 Destructive 染红**） |
+| 标题 | 600 字重，默认 `theme.label`，可用 `st.fg` 覆盖 |
 | 描述 | 400 字重，色 `label2`，**自动折行** |
 
 **生效的属性**：`bg` `fg` `radius` `pad_x` `font_size`
@@ -142,7 +143,7 @@ ui.alert(t, d, col.next(ui.alert_height(t, d, 380.0f, st)), st);
 |---|---|
 | 返回 | 无 |
 | 字号 | `theme.font_size` |
-| 最后一段 | 500 字重 + `foreground` |
+| 最后一段 | 500 字重 + `theme.label` |
 | 其它段 | 400 字重 + `label2` |
 | 分隔符 | 系统 Next 符号，间距 **14px** |
 | 裁剪 | 自动裁到 `box` |
@@ -166,15 +167,16 @@ ui.breadcrumb({"首页", "组件", "展示补充"}, col.next(20.0f));
 | 底色 | `theme.fill3` |
 | 描边 | 默认无；显式 `st.border_color` 时绘制细边，无加厚下沿 |
 | 圆角 | **4** |
-| 字号 | `theme.font_size - 2`（默认 11） |
+| 字号 | 11，可用 `st.font_size` 覆盖 |
 | 字重 | 500 |
 | 前景 | `label2` |
 
 **生效的属性**：`bg` `fg` `border_color` `radius` `font_size` `disabled`
 
 ```cpp
-ui.kbd("Ctrl", {24, 24, 44, 26});
-ui.kbd("Esc",  {74, 24, 36, 26});
+auto keys = col.hbox(26, 6);
+ui.kbd("Ctrl", keys.next(44));
+ui.kbd("Esc", keys.next(36));
 ```
 
 > 组合键（`Ctrl+S`）不要写进一个 `kbd`，拆成两个键帽中间加 `+` 更像原生。
@@ -208,7 +210,8 @@ bool accordion(const std::string& title, bool* open, const Rect& box, const Styl
 ```cpp
 bool changed = ui.accordion("高级设置", &s.advanced_open, col.next(44.0f));
 if (s.advanced_open) {
-    aino::Stack inner = ui.vbox(/* 在标题下方留出的区域 */, 10.0f, 12.0f);
+    const aino::Rect content = col.next(24.0f + 10.0f + 22.0f);
+    aino::Stack inner = ui.vbox(content, 10.0f);
     ui.input(&s.api_key, inner.next(24.0f), aino::Style().hint("API Key"));
     ui.checkbox(&s.dry_run, "试运行", inner.next(22.0f));
 }
@@ -237,13 +240,13 @@ void table(const std::vector<std::string>& headers,
 | 表头字 | 字号 11、字重 **600**、色 `label2` |
 | 列分隔线 | 无竖线 |
 | 斑马纹 | 显式 `st.bg` 时，奇数行使用 `theme.row_alt` |
-| 行分隔线 | 每行底部 1px `theme.separator` |
+| 行分隔线 | 表头下方与相邻数据行之间绘制 `theme.separator`，宽 1 |
 | 单元格 `pad_x` | **12** |
 | 外框 | 默认无外描边 |
 | 裁剪 | 自动裁到 `box`，超出高度的行不画 |
 
 **生效的属性**：`bg`（表头底、启用交替行）`fg`（正文色）`font_size` `pad_x` `radius` `disabled`
-数字内容右对齐，表头按该列第一个非空单元格判断对齐方式。
+每列根据第一个非空单元格确定是否为数字列，表头和正文一起对齐。数字列右对齐。
 
 ```cpp
 std::vector<std::string> heads = {"项目", "数值", "状态"};
@@ -258,9 +261,9 @@ ui.table(heads, rows, col.next(160.0f), aino::Style().font(12.0f));
 
 - 列宽固定等分，不能单独设置。需要自定义列宽时，用布局器、文本与图元组合绘制。
 - `rows` 每行的列数可以与 `headers` 不同（少的部分不画，多出来的被忽略）。
-- `headers` 为空时按 `rows` 里最长的行数推断列数（此时不画表头行）。
-- **不可滚动**。行多了请使用 `ui.scroll()` 作用域，并把 `content_h` 传成
-  `表头 + 行数 * 行高`。
+- `headers` 为空时按 `rows` 中最大的列数排版，仍保留表头高度和分隔线。
+- 表格没有内置滚动条。行多时可用 [通用滚动区](03-layout.md#4-滚动)，内容高度为
+  `表头高度 + 行数 * 行高`，表格起点为 `viewport.y - sc.y()`。
 
 ---
 
@@ -285,7 +288,10 @@ void sparkline(const std::vector<float>& values, const Rect& box, const Style& s
 
 ```cpp
 ui.sparkline(trend, col.next(120.0f));
-ui.sparkline(trend, col.next(120.0f), aino::Style().ghost().background(aino::Color::hex(0x2563EB)));
+aino::Style line;
+line.ghost();
+line.background(aino::Color::hex(0x2563EB));
+ui.sparkline(trend, col.next(120.0f), line);
 ```
 
 > 它**不画坐标轴、不画网格、不画点**。这是 sparkline 的定义（"词语级别的迷你图"）。
@@ -324,29 +330,25 @@ ui.bars({12, 30, 22, 48, -18, 36}, col.next(120.0f));
 
 ```cpp
 void metricRow(aino::Ui& ui, const aino::Rect& area, const std::vector<float>& trend) {
-    aino::Stack h = ui.hbox(area, 16.0f);
-    const aino::Rect left  = h.next(240.0f);
-    const aino::Rect mid   = h.next(200.0f);
-    const aino::Rect right = h.fill();
+    auto content = area.center_y(42);
+    const auto badge = content.cut_right(70);
+    content.cut_right(16);
+    auto columns = ui.hbox(content, 16);
 
-    // 左：头像 + 标题 + 面包屑
-    ui.avatar("张", {left.x, left.y, 40, 40});
-    aino::Stack t = ui.vbox({left.x + 52.0f, left.y, 188.0f, 40.0f}, 4.0f);
-    ui.label("周活跃用户", t.next(20.0f), aino::Style().left());
-    ui.breadcrumb({"分析", "用户", "周活"}, t.next(18.0f));
+    auto profile = columns.hbox(240, 12);
+    ui.avatar("张", profile.next(40));
+    auto labels = ui.vbox(profile.fill(), 4);
+    ui.label("周活跃用户", labels.next(20));
+    ui.breadcrumb({"分析", "用户", "周活"}, labels.next(18));
 
-    // 中：数值 + 迷你柱
-    aino::Stack b = ui.vbox({mid.x, mid.y, 180.0f, 40.0f}, 2.0f);
-    ui.heading("1,284", b.next(24.0f), aino::Style().font(20.0f).left());
-    ui.bars(trend, b.fill());
-
-    // 右：状态徽标
-    ui.badge("+12.4%", {right.x, right.y + 8.0f, 70.0f, 24.0f});
+    auto chart = ui.vbox(columns.fill(), 2);
+    ui.heading("1,284", chart.next(24), aino::Style().font(20));
+    ui.bars(trend, chart.fill());
+    ui.badge("+12.4%", badge.center_y(24));
 }
 ```
 
-`bars` 承担"趋势"、`heading` 承担"数值"、`badge` 承担"变化率"——
-三种不同的信息密度用三种组件分开，比塞进一个表格可读得多。
+本例适用于宽行。布局先给右侧徽标留出宽度，再分配名称和趋势图。窄窗口下可把趋势图移到下一行。
 
 ---
 
@@ -356,13 +358,13 @@ void metricRow(aino::Ui& ui, const aino::Rect& area, const std::vector<float>& t
 
 ```cpp
 // 标题 + 描述 + 尾部文字（尾部可以留空）
-if (ui.item("张伟", "zhangwei@example.com", "管理员", {x, y, w, 52}))
+if (ui.item("张伟", "zhangwei@example.com", "管理员", col.next(52)))
     open_detail();
 ```
 
 | 项 | 行为 |
 |---|---|
-| 整行 | 可点（`interact` 覆盖整个 `box`），返回 true 表示本帧被点击 |
+| 整行 | 可点（`interact` 覆盖整个 `box`），返回 true 表示本帧被激活 |
 | 悬停 | `theme.fill3.scaled_alpha(t_h)` |
 | 内边距 | `st.pad_x`，否则 10px |
 | 一行 / 两行 | `description` 为空 → 单行（`fs` / 500）；否则标题 `fs` / 500 + 描述 11 / 400，两行整体在 `box` 里垂直居中，行间 2px |
@@ -374,14 +376,14 @@ if (ui.item("张伟", "zhangwei@example.com", "管理员", {x, y, w, 52}))
 ### 11.2 `empty_state` —— 空状态
 
 ```cpp
-ui.empty_state("还没有通知", "有事时会出现在这里", {x, y, w, 160});
+ui.empty_state("还没有通知", "有事时会出现在这里", col.next(160));
 ```
 
 标题与描述在给定区域中居中排列，不绘制边框或背景：
 
 | 段 | 字号 / 字重 | 颜色 |
 |---|---|---|
-| 标题 | `fs + 1` / 500 | `st.fg` → 否则 `foreground` |
+| 标题 | `fs + 1` / 500 | `st.fg` → 否则 `theme.label` |
 | 描述 | `fs - 1` / 400 | `label2` |
 
 左右各留 16px 不画字。`description` 可以留空，那时只有标题。它**没有交互**，
@@ -391,7 +393,7 @@ ui.empty_state("还没有通知", "有事时会出现在这里", {x, y, w, 160})
 
 ```cpp
 int page = 0;
-if (ui.pagination(&page, 20, {x, y, 360, 36})) reload(page);
+if (ui.pagination(&page, 20, col.next(36))) reload(page);
 ```
 
 | 项 | 行为 |
@@ -410,7 +412,7 @@ if (ui.pagination(&page, 20, {x, y, 360, 36})) reload(page);
 ## 12. `image_well` —— 图片占位
 
 ```cpp
-ui.image_well({24, 24, 180, 100}, aino::Style().hint("选择图片"));
+ui.image_well(col.next(100), aino::Style().hint("选择图片"));
 ```
 
 绘制 `fill3` 底、1px `separator` 细边、系统图片符号及居中说明，默认圆角 `radius_lg=10`，

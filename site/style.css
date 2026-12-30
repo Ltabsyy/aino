@@ -99,7 +99,7 @@ h1, h2, h3 { line-height: 1.13; letter-spacing: -.045em; margin: 0; }
 .showcase a { font-size: 15px; }
 .showcase > a { display: block; }
 .showcase img { display: block; width: 100%; height: auto; border-radius: 9px; }
-.primitives-showcase { margin-top: 100px; }
+.counter-showcase { margin-top: 100px; }
 .caption { text-align: center; margin-top: 34px; }
 .project-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
 .project-card { display: flex; flex-direction: column; padding: 30px; border-radius: 20px; background: var(--card); min-width: 0; }
@@ -242,7 +242,7 @@ th { background: var(--code); font-weight: 600; }
   .showcase { padding: 30px 22px 22px; border-radius: 20px; }
   .showcase h3 { font-size: 32px; }
   .showcase-copy { padding-left: 4px; padding-right: 4px; }
-  .primitives-showcase { margin-top: 0; }
+  .counter-showcase { margin-top: 0; }
   .caption { font-size: 11px; }
   .project-grid { grid-template-columns: 1fr; gap: 16px; }
   .project-card { padding: 28px; }

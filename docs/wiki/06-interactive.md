@@ -1,6 +1,7 @@
 # 06 · 交互类组件
 
 本篇介绍按钮、输入与选择组件。它们共享同一套交互机制，先读完第 0 节再读具体组件。
+示例中的 `col` 是父容器的纵向布局，如 `auto col = ui.vbox(area, 12);`。绑定的值在帧回调外保存。
 
 ---
 
@@ -66,10 +67,10 @@ void  ui.set_focus(void* id);      // 强制移焦
 
 | 语义 | 组件 |
 |---|---|
-| 本帧被点击（按下并在框内松开） | `button` `icon_button` `nav_item` |
+| 本帧被鼠标或键盘激活 | `button` `icon_button` `nav_item` `item` |
 | 值发生了变化 | `checkbox` `toggle` `slider` `radio_group` `stepper` `rating` `textarea` `input` |
 | 选中索引变了 | `tabs` `segmented` |
-| 提交了选择（重复选择同一项也返回 true） | `select` |
+| 提交了选择（重复选择同一项也返回 true） | `select` `combobox` |
 
 ### 0.6 一次按下只归一个控件
 
@@ -134,14 +135,16 @@ bool button(const std::string& text, const Rect& box, const Style& st = Style())
 | 光标 | `Arrow`；Link 变体使用 `Hand` |
 
 **生效的属性**：全部 7 个变体 + `bg` `fg` `border_color` `border_width` `radius`
-`font_size` `font_weight` `italic` `align` `valign` `disabled` `press_scale`
+`font_size` `font_weight` `align` `valign` `pad_x` `pad_y` `disabled` `press_scale`
 
 ### 按压缩放
 
 `press_scale` 默认 1.0（不缩放）。想要「按下去小一圈」：
 
 ```cpp
-ui.button("按我看看", box, aino::Style().primary().scale_on_press(0.97f));
+aino::Style action;
+action.scale_on_press(0.97f);
+ui.button("按我看看", box, action);
 ```
 
 ### 建议尺寸
@@ -157,8 +160,7 @@ if (ui.button("取消", col.next(24.0f), aino::Style().outline())) close();
 if (ui.button("删除", col.next(24.0f), aino::Style().destructive())) remove();
 ```
 
-> 返回值只在「按下 + 在同一次按下期间于框内松开」时为 true。
-> 按住后把鼠标拖出框再松开**不会**触发 —— 这样才符合按钮的常规预期。
+> 鼠标要在按钮内按下并在框内松开才会触发。用 Tab 聚焦后，也可按 Enter 或 Space 激活按钮。
 
 ---
 
@@ -170,8 +172,11 @@ if (ui.button("删除", col.next(24.0f), aino::Style().destructive())) remove();
 系统图标按钮使用普通按钮处理交互，再绘制平台符号：
 
 ```cpp
-const aino::Rect icon_box(24, 24, 24, 24);
-if (ui.button("", icon_box, aino::Style().ghost())) close_panel();
+auto toolbar = col.hbox(24, 8);
+const auto icon_box = toolbar.next(24);
+if (ui.button("", icon_box, aino::Style().ghost())) {
+    close_panel();
+}
 ui.system_icon(aino::SystemIcon::Close, icon_box.inset(4), ui.theme().label);
 ```
 
@@ -185,7 +190,7 @@ ui.system_icon(aino::SystemIcon::Close, icon_box.inset(4), ui.theme().label);
 if (ui.nav_item("设置", selected == 1, row)) selected = 1;
 ```
 
-返回本帧是否点击。默认标签字号 13、字重 500，水平内边距 8，选中背景为约 23% 强调色、
+返回本帧是否被激活。默认标签字号 13、字重 500，水平内边距 8，选中背景为约 23% 强调色、
 圆角 8；悬停使用淡中性填充。选中状态由调用方传入，组件不负责切页或保存路由。
 建议行高 28，图标可另外使用 `system_icon` 绘制，并为文字预留位置。
 
@@ -210,17 +215,30 @@ bool input(std::string* value, const Rect& box, const Style& st = Style());
 | 光标 | 悬停或聚焦时 `IBeam` |
 
 **生效的属性**：`bg` `fg` `border_color` `border_width` `radius` `pad_x`
-`font_size` `placeholder` `disabled`
+`font_size` `placeholder` `password` `disabled` `identity`
+
+### 长文本和水平滚动
+
+```cpp
+ui.input(&email, col.next(24.0f), aino::Style().hint("you@example.com"));
+```
+
+左右内边距之间是固定视口。文本超宽时，组件平移整行，让光标留在视口内。
+点击、拖选、光标和输入法预编辑串都按同一个偏移定位。每个输入框独立保存偏移，
+失焦后仍显示原来的位置。文本缩短或视口变宽时，偏移会收回到有效范围。
+
+`search_field`、`input_group` 和密码输入复用这套逻辑。`Style().secret()`
+会遮蔽正文和预编辑串，禁用复制及剪切，应用持有的字符串仍为明文。
 
 ### 支持的键盘操作
 
 | 按键 | 行为 |
 |---|---|
-| 字符输入 | 插入（IME 中文走 `text_input`） |
-| `Backspace` / `Delete` | 删除前/后一个**码点**（中文不会删半个字） |
+| 字符输入 | 插入提交的文字。输入法也可通过 `text_edits` 提交范围编辑 |
+| `Backspace` / `Delete` | 有选区时删除选区，否则按字素边界向前或向后删除 |
 | `Ctrl+Backspace` / `Ctrl+Delete` | 删除到上一个/下一个词边界 |
 | `Home` / `End` | 跳到首/尾 |
-| `←` / `→` | 左右移一个码点 |
+| `←` / `→` | 按字素边界移动，已有选区时先收起选区 |
 | `Ctrl+←` / `Ctrl+→` | 按词跳（中文一个字一步，西文一个词一步） |
 | `Shift+←/→/Home/End` | 扩展选区 |
 | `Ctrl+A` | 全选 |
@@ -247,9 +265,10 @@ Wayland 可选 text-input-v3；X11 使用 XIM 与系统预编辑路径。完整 
 
 ### 剪贴板
 
-`Window` 自动绑定剪贴板回调。Windows 优先读写 Unicode 文本，读取旧式文本时转为 UTF-8。
-离屏 `Ui` 或自定义窗口需要自行绑定 `impl->try_set_clipboard/get_clipboard_async`；
-这些内部回调只在实现定义可见的编译单元中可直接访问。
+`Window` 自动为编辑器绑定剪贴板。自定义操作在 UI 线程使用 `win.try_set_clipboard(text)`
+写入，成功后再删除剪切的选区。读取使用 `win.request_clipboard(callback)`，
+回调可能立即或稍后执行，捕获的数据应保持有效。X11 和 Wayland 上同步调用
+`win.clipboard()` 可能阻塞 UI。
 
 | 情况 | 行为 |
 |---|---|
@@ -258,8 +277,10 @@ Wayland 可选 text-input-v3；X11 使用 XIM 与系统预编辑路径。完整 
 | 无选区复制 | 保留现有剪贴板 |
 | 剪贴板为空时粘贴 | 保留现有选区文本 |
 
-Windows 路径已有探针覆盖；X11 当前只声明剪贴板所有权、读取返回空串，macOS 为占位实现。
-跨平台应用接入前需要补齐，不能把 Windows 的验证结果外推。
+Windows 使用系统 Unicode 剪贴板，macOS 通过主线程的 `NSPasteboard` 读写文本。
+X11 提供选区所有权和文本传输，
+Wayland 通过数据设备协议读写。Android 目前未接入系统剪贴板。
+各平台限制见 [平台支持](14-platform-status.md) 与 [Wayland](15-wayland.md)。
 
 ### 撤销 / 重做
 
@@ -272,9 +293,9 @@ Windows 路径已有探针覆盖；X11 当前只声明剪贴板所有权、读�
 | 位置 | 快照里带光标与选区，撤销后光标回到当时的位置 |
 | 分支 | 撤销之后再输入会**清空 redo 栈**（不会把新内容覆盖掉） |
 
-内部实现是「改动前的文本快照」，不是操作日志 —— 大文档里每步快照都拷贝整串，
-20 万字的文档按 200 步算最多几十 MB。真实场景（输入框里几百字）完全可以忽略；
-要编辑超大文档，请自己维护增量撤销栈（本库不管业务语义）。
+每步保存改动前的完整文本。每个编辑器的撤销和重做合计上限为 200 步，
+快照预算默认 4 MiB，`AINO_UNDO_BUDGET` 可按 KiB 调整。
+超出预算时先移除最远的历史。单步快照也放不下时会清空历史，仍可继续编辑。
 
 ### 快捷键修饰状态
 
@@ -284,24 +305,11 @@ Windows 路径已有探针覆盖；X11 当前只声明剪贴板所有权、读�
 
 Windows 后端在快捷键后短暂抑制字符输入，防止输入法或布局将快捷键字符写入文本。
 
-### 光标闪烁 = 常驻动画
+### 光标闪烁与定时重绘
 
-聚焦时由控件内部请求光标闪烁帧。**未聚焦的 input 静置是 0 帧、0% CPU**，
-只有一个聚焦的输入框才会持续要帧（实测约 1~2%）。
-
-```cpp
-ui.input(&email, col.next(24.0f), aino::Style().hint("you@example.com"));
-```
-
-> `box` 的宽度决定可见区域，文本超出后**自动横向滚动**（跟随光标）。
-> 高度建议 24（`theme.size_h[2]`）。
-
-### 中文输入法（IME）
-
-Windows 输入框支持内联组合串、下划线与候选窗定位，组合过程不提前写入应用字符串。
-候选窗坐标随光标、DPI 和滚动位置更新；`imm32.dll` 使用运行时加载，不增加链接参数。
-Linux/macOS 的输入法行为尚未真机核对，不能从 Windows 测试结果推断。
-相关断言见 `tools/probe/ime_probe.cpp` 和编辑探针。
+聚焦的 `input` 和 `textarea` 在光标切换显示状态时请求重绘。
+光标显示 620 ms、隐藏 440 ms，失焦后停止计时。
+详见 [定时重绘](10-performance.md#编辑光标的定时重绘)。
 
 ---
 
@@ -334,7 +342,11 @@ ui.checkbox(&remember, "记住这台设备", col.next(22.0f));
 ## 6. `toggle` —— 开关
 
 ```cpp
-ui.toggle(&notifications, {x, y, 44, 20});
+auto row = col.next(20);
+const auto control = row.cut_right(44);
+row.cut_right(16);
+ui.label("通知", row);
+ui.toggle(&notifications, control);
 ```
 
 值变化返回 true，轨道与滑块过渡在初始化时直接落到当前状态。
@@ -353,7 +365,7 @@ ui.toggle(&notifications, {x, y, 44, 20});
 ## 7. `slider` —— 滑杆
 
 ```cpp
-ui.slider(&volume, 0, 1, {x, y, 280, 24});
+ui.slider(&volume, 0, 1, col.next(24));
 ```
 
 拖动时将鼠标位置线性映射到最小值与最大值之间，值变化返回 true。
@@ -476,7 +488,9 @@ ui.radio_group({"选项一", "选项二", "选项三"}, &choice, col.next(100.0f
 ## 12. `stepper` —— 数值步进器
 
 ```cpp
-ui.stepper(&count, 1, 0, 99, {x, y, 120, 24});
+// value 是跨帧保存的 float。
+auto row = col.hbox(24);
+ui.stepper(&value, 1, 0, 99, row.next(120));
 ```
 
 左侧为数值，右侧竖条分上下两个系统箭头按钮，上增下减。
@@ -495,12 +509,12 @@ bool textarea(std::string* value, const Rect& box, const Style& st = Style());
 | 项 | 默认值 |
 |---|---|
 | 返回 | `true` = 文本变了，光标或选区移动不返回 true |
-| 底色 | 浅色 `window_bg`，深色白色 alpha 20；`st.bg` 可覆盖 |
-| 描边 | `theme.input_border` 1px |
+| 底色 | `theme.window_bg`，可用 `st.bg` 覆盖 |
+| 描边 | `theme.separator`，默认宽 1 |
 | 圆角 | `theme.radius`（6） |
 | `pad_x` / `pad_y` | 10 / 8 |
-| 行高 | 按字体算（同 `line_height`） |
-| 光标 | 聚焦时闪烁（**常驻动画**） |
+| 行高 | `max(line_height(fs), fs * 1.15f)` |
+| 光标 | 聚焦且光标行可见时，按显示和隐藏阶段定时重绘 |
 
 **生效的属性**：`bg` `fg` `border_color` `border_width` `radius` `pad_x` `pad_y`
 `font_size` `placeholder` `disabled`
@@ -509,7 +523,7 @@ bool textarea(std::string* value, const Rect& box, const Style& st = Style());
 
 - **只按 `\n` 换行，不做软换行**（这一条与 `label` + `wrap` 不同）
 - 超宽的行**横向裁掉**（不横向滚动）
-- `Enter` 插入 `\n`
+- `Enter` 插入 `\n`。Tab / Shift+Tab 切换焦点，粘贴可保留制表符
 - 超出高度的内容**纵向滚动**（跟随光标），右侧同时提供与滚动区一致的 overlay
   滚动条：悬停或滚动时出现，支持滚轮、拖动滑块、点击轨道，停手后淡出
 
@@ -517,13 +531,13 @@ bool textarea(std::string* value, const Rect& box, const Style& st = Style());
 ui.textarea(&note, col.next(92.0f), aino::Style().font(13.0f));
 ```
 
-> 需要"自动折行的多行编辑器"目前做不到 —— 软换行会让"光标在第几行第几列"
-> 的映射复杂一个数量级，与体积目标冲突。要折行展示就用 `label` + `wrap_text`。
+嵌在 `ui.scroll` 中时，内容超出文本框高度后，指针停在框内只滚动文本。
+即使已滚到首尾，同一次滚轮事件也不会传给外层。将指针移出文本框，
+或文本缩短到可以完整显示后，外层即可接收滚轮。详见 [03 布局](03-layout.md#4-滚动)。
 
 ### 中文输入法（IME）
 
-和 `input` 同一套：聚焦时把组合窗钉在**光标所在行的下沿**，候选窗再往下 4px。
-光标行滚出可视区时，位置会夹到最近的一行，不会飞到框外。
+预编辑串显示在光标所在行。光标行滚出可视区时，输入法定位的纵坐标会限制在文本框内。
 
 ---
 
@@ -568,8 +582,11 @@ void composeForm(aino::Ui& ui, AppState& s, const aino::Rect& area) {
 
     ui.subheading("账号", c.next(26.0f), aino::Style().left());
     ui.input(&s.email,    c.next(24.0f), aino::Style().hint("you@example.com"));
-    ui.input(&s.password, c.next(24.0f), aino::Style().hint("密码").secret());
-    ui.muted_text("至少 8 位，含大小写与数字", c.next(18.0f), aino::Style().font(12.0f).left());
+    aino::Style password;
+    password.hint("密码");
+    password.secret();
+    ui.input(&s.password, c.next(24.0f), password);
+    ui.muted_text("至少 8 位，含大小写与数字", c.next(18.0f), aino::Style().font(12.0f));
 
     ui.separator(c.next(1.0f));
     ui.subheading("偏好", c.next(26.0f), aino::Style().left());
@@ -577,8 +594,10 @@ void composeForm(aino::Ui& ui, AppState& s, const aino::Rect& area) {
     ui.checkbox(&s.autosave, "自动保存",     c.next(22.0f));
 
     aino::Rect row = c.next(26.0f);          // 标签 + 开关同一行
-    ui.label("桌面通知", row, aino::Style().left());
-    ui.toggle(&s.notify, {row.right() - 44.0f, row.y, 44.0f, 20.0f});
+    const aino::Rect toggle_box = row.cut_right(44.0f);
+    row.cut_right(16);
+    ui.label("桌面通知", row);
+    ui.toggle(&s.notify, toggle_box.center_y(20.0f));
 
     ui.segmented({"日", "周", "月"}, &s.range, c.next(34.0f));
     ui.slider(&s.zoom, 0.5f, 2.0f, c.next(20.0f));
@@ -603,7 +622,8 @@ void composeForm(aino::Ui& ui, AppState& s, const aino::Rect& area) {
 
 ```cpp
 bool bold = true;
-ui.toggle_button("粗体", &bold, {x, y, 88, 32});
+auto row = col.hbox(32, 8);
+ui.toggle_button("粗体", &bold, row.next(88));
 ```
 
 `toggle_button()` 保持按钮的按下状态，适合工具栏 B / I / U；`toggle()` 用于开关。
@@ -613,7 +633,7 @@ ui.toggle_button("粗体", &bold, {x, y, 88, 32});
 | 点击 | `*value = !*value`，返回 true |
 | 选中底 | `tint`，alpha 为 `56 * t_on`（约 22%） |
 | 悬停底 | 无选中过渡时使用 `fill` 随悬停淡入；静止未选中时使用 `st.bg`，默认透明 |
-| 前景 | `st.fg` → 否则 `foreground`，两态默认字重均为 500 |
+| 前景 | `st.fg` → 否则 `theme.label`，两态默认字重均为 500 |
 | 内边距 | `st.pad_x`，否则 10px |
 | 动画 | 选中 22 / 悬停 18（`animate_value` 速率） |
 
@@ -621,7 +641,7 @@ ui.toggle_button("粗体", &bold, {x, y, 88, 32});
 
 ```cpp
 int seg = 1;                          // -1 = 一个都不选
-ui.toggle_group({"日", "周", "月"}, &seg, {x, y, 240, 32});
+ui.toggle_group({"日", "周", "月"}, &seg, col.next(32));
 ```
 
 - 各项等分 `box.w`，共用 `theme.track_well()` 凹槽轨道，无外框，默认胶囊圆角；
@@ -633,7 +653,7 @@ ui.toggle_group({"日", "周", "月"}, &seg, {x, y, 240, 32});
 
 ```cpp
 std::uint32_t mask = 0b101;           // 第 i 位对应第 i 项
-ui.toggle_group_multi({"粗", "斜", "下划线"}, &mask, {x, y, 300, 32});
+ui.toggle_group_multi({"粗", "斜", "下划线"}, &mask, col.next(32));
 ```
 
 `mask` 的第 i 位就是第 i 项，点击即 `^=` 翻转。**最多 32 项**（`uint32_t` 的位宽），
@@ -644,7 +664,7 @@ ui.toggle_group_multi({"粗", "斜", "下划线"}, &mask, {x, y, 300, 32});
 
 ```cpp
 int hit = -1;
-if (ui.button_group({"复制", "粘贴", "剪切"}, &hit, {x, y, 260, 32}))
+if (ui.button_group({"复制", "粘贴", "剪切"}, &hit, col.next(32)))
     do_action(hit);
 ```
 
@@ -658,46 +678,30 @@ if (ui.button_group({"复制", "粘贴", "剪切"}, &hit, {x, y, 260, 32}))
 
 ```cpp
 std::string amount = "128";
-ui.input_group(&amount, "¥", "元", {x, y, 200, 36});
+ui.input_group(&amount, "¥", "元", col.next(36));
 ```
 
-实现方式是「自己画外框 + 中间那个 `input()` 传透明底、0 边框」，所以 `input()` 的选区、
-拖选、撤销栈、IME 全都还在，只是它不再画第二层框。三个细节：
+`input_group` 统一绘制外框，左右各留 12。前后缀按文字实测宽度各加 10，
+中间区域交给 `input` 处理编辑、选区、拖选、撤销、输入法和水平滚动。
+点击前后缀也能聚焦。聚焦时，外层用 `theme.focus_ring` 绘制指示环。
 
-- 前缀与输入内容之间留 **10px**，不是 4px。写 4 的时候 `¥` 和 `128` 会挤成 `¥128`；
-- **点前后缀区域也会聚焦输入框**。看着是一个框，点在"元"上却没反应，是最容易被当成
-  "控件坏了"的那种细节。抢焦点必须等 `input()` 跑完再抢 —— 它内部遇到"按下了但不在
-  自己框内"会主动丢焦点，先抢会被它丢回去（晚一帧生效，肉眼无感）；
-- **聚焦时外框变 `theme.focus_ring`**。外框既然是自己画的，`input()` 那套聚焦变色就得自己补，
-  否则两个框上下排着时，点进去根本看不出光标落在哪一个。画法要和 `input()` 对齐
-  （边框换 `ring` 并加粗 0.4，再叠一层 `paint_focus_ring` 的 55% 外环）—— 只画一根深色
-  描边的话，同一个页面上 `input()` 和 `input_group` 的焦点态轻重不一，看着像后者报错了。
-
-> **坑：`Color(0,0,0,0)` 表达不了「别画底」。** `Color::is_none()` 只判 `a == 0`，
-> 所以"显式要透明"和"根本没传"在 `Style` 里长得一模一样。`input()` 拿到 a=0 会回退成
-> `theme.window_bg`，在传进去的矩形上**按整高**铺一层白 —— 如果外壳是调用方先画的，
-> 这层白就把外框的**上下两条边从中间吃掉**，只剩前后缀那两小段。表现是"两个上下排列的
-> 输入框中间那条横线不见了"（0.4.3 修的）。
->
-> 现在 `input()` 里有一条约定：**`border_width == 0` 且没给 `bg` = "外壳我自己画"**，
-> 那时它不铺内层底。自己写同类组合控件时按这个约定传，或者干脆**把外框放到 `input()`
-> 之后画**（谁最后画谁在上面）。`tools/probe/widget_probe.cpp` 的 `[4] Input Group`
-> 用两条像素断言钉住「边框中线处必须比框内更暗」。
+自定义组合控件可以将内层输入框的 `border_width` 设为 0，并保留未设置的 `bg`。
+这两个条件同时满足时，`input` 跳过底色、内阴影和焦点外框，由外层负责绘制。
 
 ### 16.6 `input_otp` —— 分格验证码
 
 ```cpp
 std::string code;
-if (ui.input_otp(&code, 6, {x, y, 320, 48})) verify(code);
+if (ui.input_otp(&code, 6, col.next(48))) verify(code);
 ```
 
 | 项 | 行为 |
 |---|---|
 | 格子数 | `length`，**上限 12**（超出截断） |
-| 格子尺寸 | `min(box.h, (box.w - 8×间隙) / length)`，整排水平居中 |
+| 格子尺寸 | 格间距 6，扣除间距后等分可用宽度。正方形格子的边长不超过 24 和 `box.h`，整排居中 |
 | 输入 | **只收数字** —— 粘 "12a3" 也只吃 1、2、3 |
 | 退格 | 光标退一格并删掉该格 |
-| ← / → | 移动当前格 |
+| ← / → / Home / End | 移动当前格或跳到开头、已输入内容的末尾 |
 | 当前格 | 描边换成 `theme.focus_ring`、1.6px；空格子显示**静止**竖线（闪烁太费帧） |
 
 它**不复用 `input()`**：那个输入框带选区、拖选、双击选词、IME、撤销栈一整套，
@@ -707,7 +711,7 @@ if (ui.input_otp(&code, 6, {x, y, 320, 48})) verify(code);
 
 ```cpp
 const float h = ui.field_height("邮箱", "不会公开", "", 36.0f);
-ui.field("邮箱", "不会公开", "", {x, y, w, h}, [&](const aino::Rect& r) {
+ui.field("邮箱", "不会公开", "", col.next(h), [&](const aino::Rect& r) {
     ui.input(&mail, r);
 });
 ```
@@ -728,10 +732,10 @@ ui.field("邮箱", "不会公开", "", {x, y, w, h}, [&](const aino::Rect& r) {
 
 ```cpp
 int idx = 0;
-ui.combobox({"C++", "Rust", "Go"}, &idx, {x, y, 220, 36});
+ui.combobox({"C++", "Rust", "Go"}, &idx, col.next(36));
 ```
 
-输入即过滤、↑↓ 移动、回车确认、Esc 收起。
+输入即过滤，↑↓ 移动，回车确认，Esc 收起。提交选择时返回 `true`，即使选中项与原来相同。
 
 > **它里面的搜索框不是 `input()`。** `input()` 自己会拿一个焦点，两个控件抢焦点会互相
 > 把对方踢掉。所以那个框只是画出来的样子，字符处理全在 `combobox` 内部。
@@ -740,13 +744,13 @@ ui.combobox({"C++", "Rust", "Go"}, &idx, {x, y, 220, 36});
 
 ```cpp
 int year = 2026, month = 11, day = 11;
-if (ui.calendar(&year, &month, &day, {x, y, 260, 240})) reload(year, month, day);
+if (ui.calendar(&year, &month, &day, col.next(240))) reload(year, month, day);
 ```
 
 - **点日期、点翻月箭头都算"变了"**，返回 true 时三个值已经写好；
-- 月分越界自动进位（12 月 → 次年 1 月），选中的日会夹到新月份的天数内；
+- 月份越界自动进位（12 月 → 次年 1 月），选中的日会夹到新月份的天数内；
 - 网格固定 **6 行 × 7 列**，周日开头；表头高度 `max(fs + 26, 42)`、星期行
-  `max(fs + 12, 26)`，剩下全给格子，所以 `box.h` 给多少都能排得下；
+  `max(fs + 12, 26)`，剩余高度由 6 行平分。选中圆直径至少 22，需为日期格留足空间；
 - 日期运算全部是**纯整数**（`detail::weekday_of` 走 Sakamoto 求星期，`days_in_month` 自己算），
   **不碰 `<ctime>`**：`mktime` / `localtime` 带本地时区与夏令时，同一份代码在 UTC 的 CI runner
   和东八区的机器上会差一天，而那是最难查的一类「只在我的机器上错」。
@@ -756,7 +760,7 @@ if (ui.calendar(&year, &month, &day, {x, y, 260, 240})) reload(year, month, day)
 ### `search_field`
 
 ```cpp
-ui.search_field(&query, {24, 24, 240, 24}, aino::Style().hint("搜索"));
+ui.search_field(&query, col.next(24), aino::Style().hint("搜索"));
 ```
 
 复用单行输入的编辑、选区、撤销、密码掩码与 IME 逻辑，默认圆角为半高、水平内边距 26。
@@ -766,7 +770,8 @@ ui.search_field(&query, {24, 24, 240, 24}, aino::Style().hint("搜索"));
 ### `color_well`
 
 ```cpp
-if (ui.color_well(ui.theme().purple, {24, 64, 48, 24})) {
+auto swatches = col.hbox(24, 8);
+if (ui.color_well(ui.theme().purple, swatches.next(48))) {
     auto theme = ui.theme();
     theme.set_tint(theme.purple);
     win.set_theme(theme);
@@ -779,9 +784,13 @@ if (ui.color_well(ui.theme().purple, {24, 64, 48, 24})) {
 ### `color_picker`
 
 ```cpp
-aino::Color accent = aino::Color::hex("#0A84FF");
+// 在帧回调外保留颜色和弹层状态。
+aino::Color accent = aino::Color::hex(0x0A84FF);
 bool picking = false;
-ui.color_picker(&accent, &picking, {24, 104, 120, 28}, [&](aino::Color c) {
+
+// 在帧回调内绘制。
+auto row = col.hbox(28);
+ui.color_picker(&accent, &picking, row.next(120), [&](aino::Color c) {
     auto theme = ui.theme();
     theme.set_tint(c);
     win.set_theme(theme);
@@ -789,10 +798,10 @@ ui.color_picker(&accent, &picking, {24, 104, 120, 28}, [&](aino::Color c) {
 ```
 
 触发器是一个圆角色块加十六进制文本（默认 `secondary` 变体，可用 `st.variant` 覆盖），
-点击后在锚点下方弹出 **288×282** 的浮层：顶部是颜色预览和当前值（含 alpha 时输出 `#RRGGBBAA`），
+点击后打开弹层，内容区最大 **288×282**。顶部是颜色预览和当前值（含 alpha 时输出 `#RRGGBBAA`），
 中间三条 0–255 的 RGB 滑杆，底部一行 8 个预设色块，右上角「完成」关闭。
 
 - `value` 与 `open` 都必须是调用方持有的存储，**须存活到本帧结束**；`open` 由组件负责翻转；
 - `*value` 在浮层内即时更新，`on_change` 在**帧末**统一回调一次，同一帧内多次拖动只回调一次；
-- `alpha` 原样保留：组件只改 R/G/B 三个通道，不把颜色强制变不透明；
-- 浮层高度固定 282，窗口不足时内部可滚动；点预设色会立即写入并关闭。
+- RGB 滑杆保留原有 alpha。选择预设色会写入完整主题色并关闭弹层。
+- 空间不足时弹层可移到锚点上方。内容高度超过视口时可在弹层内滚动。

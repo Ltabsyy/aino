@@ -2,6 +2,7 @@
 'use strict';
 (() => {
   const $ = id => document.getElementById(id);
+  const homeTitle = document.title;
   const config = document.querySelector('meta[name="aino-repository-base"]').content;
   const repo = new URL(config, location.href);
   const ref = document.querySelector('meta[name="aino-repository-ref"]').content;
@@ -164,7 +165,7 @@
     });
     $('home').hidden = file !== null; $('wiki').hidden = file === null;
     $('sidebar').classList.remove('open'); $('menu').setAttribute('aria-expanded', 'false');
-    if (file === null) { document.title = 'aino · C++ 桌面 UI'; scrollToAnchor(); return; }
+    if (file === null) { document.title = homeTitle; scrollToAnchor(); return; }
     $('content').replaceChildren(); $('pager').replaceChildren(); $('outline').replaceChildren();
     $('status').textContent = '正在读取仓库教程…'; $('retry').hidden = true;
     $('content').setAttribute('aria-busy', 'true');

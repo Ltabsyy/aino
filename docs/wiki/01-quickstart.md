@@ -2,8 +2,10 @@
 
 ## 1. 接入
 
-核心库是单个 `aino.hpp`，接入应用不要求使用 CMake，也不需要第三方 UI、图标库或资源文件。
-在且仅在一个编译单元首次包含头文件前定义实现宏；其它编译单元只包含头文件。
+桌面项目只需 `aino.hpp` 和平台窗口、字体等系统接口。Android 还需同级的 `android/` 目录，见 [Android 接入](16-android.md)。
+以下以桌面计数器为例。已有仓库可以直接构建第 2 节的目标。独立项目可将第 4 节代码保存为 `main.cpp`，按第 3 节编译。
+
+在一个编译单元首次包含头文件前定义实现宏，其他编译单元直接包含头文件。
 
 ```cpp
 #define AINO_IMPLEMENTATION
@@ -14,57 +16,46 @@
 
 ## 2. 构建仓库示例
 
+从仓库根目录运行以下命令，只编译计数器。
+
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release
+cmake --build build --config Release --target aino_counter
 ```
 
-Linux 默认使用 X11。纯 Wayland 使用独立构建目录：
+使用 Visual Studio 时运行 `.\build\Release\aino_counter.exe`。使用单配置 Ninja 或 Makefiles 时，
+程序通常位于 `build/` 下，Linux 和 macOS 可运行 `./build/aino_counter`。
+
+| 源文件 | CMake 目标 | 内容 |
+|---|---|---|
+| [counter.cpp](../../examples/counter.cpp) | `aino_counter` | 浅色卡片、`+1` 和 `Reset`，在帧之间保留计数 |
+| [sidebar_demo.cpp](../../examples/sidebar_demo.cpp) | `aino_sidebar_demo` | 侧栏导航、设置分组与主题切换 |
+| [gallery.cpp](../../examples/gallery.cpp) | `aino_gallery` | 17 个分类、48 张卡片、搜索和素材子窗口 |
+| [function_viewer.cpp](../../examples/function_viewer.cpp) | `aino_function_viewer` | 函数曲线、自定义表达式与采样缓存 |
+| [mobile_gallery.cpp](../../android/mobile_gallery.cpp) | `aino_mobile_gallery` | 移动画廊的桌面预览，构建 APK 见 [Android 接入](16-android.md) |
+
+将 `--target` 后的名称换成表中的其他目标即可切换示例。去掉 `--target aino_counter` 会构建所有默认目标。
+CMake 3.15+ 会自动扫描 `examples/*.cpp`，每个文件生成 `aino_<文件名>`。
+若存在 `android/mobile_gallery.cpp`，还会单独加入移动画廊。新增或删除示例后，
+可以重新执行第一行命令刷新目标。Visual Studio 可能提示重新加载项目。
+
+`AINO_BUILD_EXAMPLES` 在独立构建时默认打开，作为 `add_subdirectory()` 子项目时默认关闭。
+每个示例有独立入口，在自己的 `.cpp` 中定义 `AINO_IMPLEMENTATION`，样式和布局也留在该文件内。
+多页面程序可参考 `sidebar_demo.cpp`，将每页的绘制拆成独立函数。应用代码使用公开 API。
+
+Linux 默认使用 X11。原生 Wayland 可以放在独立构建目录中。
 
 ```sh
-cmake -S . -B build/wayland -DAINO_WAYLAND=ON
-cmake --build build/wayland --parallel 2
-env -u DISPLAY ./build/wayland/aino_gallery
+cmake -S . -B build/wayland -DCMAKE_BUILD_TYPE=Release -DAINO_WAYLAND=ON
+cmake --build build/wayland --target aino_counter
+env -u DISPLAY ./build/wayland/aino_counter
 ```
 
-无需 X11 链接库或 Wayland 开发头文件；运行库、输入法协议及桌面集成见
+Wayland 无需 X11 链接库或 Wayland 开发头文件。运行库、输入法协议及桌面集成见
 [原生 Wayland](15-wayland.md)。所有编译单元必须使用一致的后端宏。
 
-CMake 自动扫描 `examples/*.cpp`，每个文件生成 `aino_<文件名>` 目标。
-`AINO_BUILD_EXAMPLES` 在独立构建时默认 ON，作为 `add_subdirectory()` 子项目时默认 OFF；
-只安装头文件和 CMake 包可配置 `-DAINO_BUILD_EXAMPLES=OFF`，不需要构建示例。
-新增或删除顶层 `.cpp` 后，构建会触发重新配置；Visual Studio 可能需要重新加载后再构建一次。
-也可先运行 `cmake -S . -B build` 立即更新目标，再构建。`.hpp` 不生成可执行文件。
-每个 `.cpp` 应有独立入口，并在该文件中定义 `AINO_IMPLEMENTATION`。
-
-| 源文件 | 目标 | 内容 |
-|---|---|---|
-| `gallery.cpp` | `aino_gallery` | 17 分类、48 张卡片（含磨砂面板）、搜索和素材子窗口 |
-| `sidebar_demo.cpp` | `aino_sidebar_demo` | 侧栏导航与应用状态 |
-| `pomodoro.cpp` | `aino_pomodoro` | 番茄钟、侧栏布局、专注与休息计时 |
-| `primitives_demo.cpp` | `aino_primitives_demo` | 图形、阴影、裁剪、变换、系统图标和背景模糊 |
-| `function_viewer.cpp` | `aino_function_viewer` | 函数曲线、自定义表达式、采样缓存 |
-
-建议按 `sidebar_demo` → `primitives_demo` → `pomodoro` → `gallery` 的顺序阅读。
-前两个示例适合复制起步；Gallery 是组件参考，函数显示器是完整应用示例。
-应用持有业务状态，文件内的 `draw_*` 函数组织页面，`main` 只负责建窗与事件循环；
-布局和样式保留在各示例内。常规应用使用公开 API，`impl`、`detail` 属于实现细节。
-
-Visual Studio 多配置生成器的程序在 `build/Release/`，Ninja/Makefiles 通常在 `build/`。
-可只构建一个目标：
-
-```sh
-cmake --build build --config Release --target aino_primitives_demo
-```
-
-Windows 回归构建入口 `python tools/build.py` 默认构建 Release 画廊，并将程序复制至
-`build/aino_gallery.exe`。也支持 `--src examples/primitives_demo.cpp --out aino_primitives_demo.exe`。
-脚本不会关闭正在运行的示例；输出文件被占用时请关闭对应窗口后再构建。
-
-番茄钟默认暂停，支持专注、短休息、长休息，以及开始 / 暂停 / 继续 / 重置。
-暂停后可调整各模式时长；完成后手动开始下一轮，完成次数只统计本次运行的专注。
-计时使用 `steady_clock`，运行时后台每秒调用 `wake()`，暂停后停止定时唤醒；
-窗口遮挡或帧延迟不会累计计时误差。工具栏按钮切换浅深外观，`AINO_DARK=1` 可深色启动。
+Windows 也可以运行 `python tools/build.py --src examples/counter.cpp --out aino_counter.exe`，
+输出为 `build/aino_counter.exe`。不传参数时默认构建画廊。输出文件被占用时，先关闭对应示例再构建。
 
 函数显示器默认暂停，点击“动画”或在公式输入框外按空格开始 / 暂停。
 滚轮缩放、拖动平移、双击或 `R` 复位视图；编辑公式时不会触发绘图快捷键。
@@ -86,14 +77,13 @@ Linux 的完整测试使用 `xvfb-run -a ctest --test-dir build/test --output-on
 Windows GDI 夹具只在 Windows 编译，名称中出现 `macos` 不表示已验证 Cocoa 后端。
 多编译单元链接契约、线程唤醒、编辑器交互、光栅等价性和画廊基准均纳入 CTest。
 
-日常 push / PR 由 `.github/workflows/build.yml` 仅编译示例；
-另安装到独立前缀，编译双编译单元消费者，检查 `aino::aino` 的包含和链接依赖传递。
-发布或手动发布验收使用 `.github/workflows/regression.yml` 与发布工作流运行回归。
-CI 配置存在不等于本地已经跑过其它平台。
+日常本地开发只编译受影响目标。推送和拉取请求触发 `.github/workflows/build.yml`，
+构建桌面示例、原生 Wayland 和安装包的双编译单元消费者。Android 任务构建移动画廊和独立项目 APK，
+并在 API 29、35 的模拟器上执行专项检查。`ci.yml` 和 `regression.yml` 用于发布及手动验收。
 
-发布也可使用统一入口 `python tools/regress.py --full --build-dir build/release-check`：
-先运行上述 CMake/CTest 核心，再在 Windows 执行额外 IME、窗口与画廊检查。
-Python 3.10+ 和桌面环境由验收机器提供；日常修改只编译受影响目标。
+发布验收的统一入口为 `python tools/regress.py --full --build-dir build/release-check`。
+它先运行 CMake 和 CTest，再在 Windows 执行输入法、窗口与画廊检查。环境要求与 Windows
+测试目标的已知限制见[开发工具](../../tools/README.md)。
 
 ### 安装包接入
 
@@ -117,19 +107,21 @@ target_link_libraries(my_app PRIVATE aino::aino)
 
 | 工具链 | 命令 |
 |---|---|
-| MSVC | `cl /std:c++17 /utf-8 /EHsc /O2 /MT main.cpp user32.lib gdi32.lib ole32.lib windowscodecs.lib` |
+| MSVC | `cl /std:c++17 /utf-8 /EHsc /O2 /MT /Fe:app.exe main.cpp user32.lib gdi32.lib ole32.lib windowscodecs.lib` |
 | MinGW | `g++ -std=c++17 -O2 -mwindows -s -static main.cpp -o app.exe -lgdi32 -luser32 -lole32 -lwindowscodecs` |
-| GCC/X11 | `g++ -std=c++17 -O2 main.cpp -o app -lX11 -ldl` |
+| GCC/X11 | `g++ -std=c++17 -O2 main.cpp -o app -lX11 -ldl -pthread` |
 | GCC/Wayland | `g++ -std=c++17 -O2 -DAINO_WAYLAND main.cpp -o app -ldl -pthread` |
-| Clang/macOS | `clang++ -std=c++17 -O2 main.cpp -o app -framework Cocoa -framework CoreText -framework CoreGraphics -framework ImageIO` |
+| Clang/macOS | `clang++ -std=c++17 -O2 main.cpp -o app -framework Cocoa -framework CoreText -framework CoreGraphics -framework ImageIO -framework ApplicationServices` |
+
+编译后在 Windows 运行 `.\app.exe`，在 Linux 或 macOS 运行 `./app`。
 
 Windows 示例可用 `-DAINO_STATIC_EXE=ON` 静态链接编译器运行时，默认 OFF，仍使用系统 DLL。
 `-static` 需要工具链提供完整静态运行时；CMake 不会静默回退。
 仅当明确接受 DLL 部署时使用 `AINO_STATIC_EXE=OFF`；MinGW 此时采用
 `-static-libgcc -static-libstdc++`，并随附工具链提供的 `libwinpthread-1.dll`。
 
-Linux 文字后端运行时加载 FreeType/fontconfig，无需链接其开发库；X11 缺失时回退到 XFontSet，
-原生 Wayland 缺失时建窗失败并报告原因。X11 缩放同步按需运行时加载 libXext，
+Linux 默认的 X11 后端编译时需要 X11 开发库，如 Debian/Ubuntu 的 `libx11-dev`。
+文字后端在运行时加载 FreeType 和 fontconfig，缺少这些库时 X11 回退到 XFontSet，原生 Wayland 建窗失败并报告原因。X11 缩放同步按需运行时加载 libXext，
 缺失时窗口照常缩放，只是合成器不会在缩放期间保持上一帧。
 中文还需安装 CJK 字体。Debian/Ubuntu 可安装：
 
@@ -148,31 +140,63 @@ X11（包括 Wayland 会话中的 XWayland）默认从 XSETTINGS 的 `Xft/DPI`�
 上述缩放配置只适用于 X11/XWayland，不提供逐显示器的独立缩放。
 原生 Wayland 使用 output / fractional-scale 协议，见 [Wayland 缩放说明](15-wayland.md)。
 
-## 4. 最小程序
+## 4. 第一个程序
+
+将下列代码保存为 `main.cpp`，和 `aino.hpp` 放在同一目录。它与仓库的 [计数器示例](../../examples/counter.cpp) 使用相同的布局和逻辑。
+
+![浅色圆角卡片内显示数字，下面并排放置 +1 和 Reset 按钮](../../screenshots/counter.png)
 
 ```cpp
 #define AINO_IMPLEMENTATION
 #include "aino.hpp"
+
 #include <string>
 
 int main() {
-    aino::Window win(aino::WindowConfig{880, 560, "aino 示例"});
-    if (!win.ok()) return 1;
-    std::string email;
-    bool notify = true;
-    win.run([&](aino::Ui& ui) {
-        ui.clear(ui.theme().window_bg);
-        const aino::Rect panel(24, 24, 400, 220);
-        ui.panel(panel);
-        auto col = ui.vbox(panel, 10, 18);
-        ui.heading("设置", col.next(30));
-        ui.input(&email, col.next(24), aino::Style().hint("you@example.com"));
-        ui.checkbox(&notify, "邮件通知", col.next(20));
-        if (ui.button("保存", col.next(24))) win.set_title("设置已保存");
+    aino::WindowConfig config{320, 220, "计数器"};
+    config.resizable = false;
+
+    aino::Window window(config);
+    if (!window.ok()) {
+        return 1;
+    }
+
+    aino::Style number_style;
+    number_style.font(32);
+    number_style.center();
+
+    aino::Style reset_style;
+    reset_style.standard();
+
+    unsigned count = 0;
+    window.run([&](aino::Ui& ui) {
+        const aino::Rect view(0, 0, ui.width(), ui.height());
+        const auto card = view.inset(32, 28);
+        ui.clear(aino::Color::hex(0xF5F5F7));
+        ui.fill_rect(card, ui.theme().control_bg, 12);
+
+        auto column = ui.vbox(card, 24, 24);
+        const auto number_box = column.next(56);
+        const auto buttons = ui.hbox(column.fill(), 12);
+
+        if (ui.button("+1", buttons.part(0, 2))) {
+            ++count;
+        }
+        if (ui.button("Reset", buttons.part(1, 2), reset_style)) {
+            count = 0;
+        }
+
+        const auto text = std::to_string(count);
+        ui.heading(text, number_box, number_style);
     });
-    return 0;
 }
 ```
+
+- `count` 在 `window.run` 外初始化，回调通过引用访问它，下一帧会保留上次的值。
+- 窗口客户区决定卡片大小。`vbox` 按纵向取出数字行，`fill` 把剩余空间交给 `hbox`，
+  `part` 再将按钮行等分。只有现有布局 API 无法表达时才手写位置，详见[布局](03-layout.md)。
+- 按下并松开 `+1` 会加一，`Reset` 将计数清零。先处理按钮再显示数字，当前帧就能显示新值。
+- 示例只用浅色。需要切换主题时可参考[侧栏设置示例](../../examples/sidebar_demo.cpp)。
 
 ## 5. 窗口与主循环
 
@@ -184,14 +208,16 @@ Windows 等待内核事件与线程消息，X11/Wayland 同时等待原生连接
 `ui.request_next_frame()` 在帧回调期间返回 `false`，避免回调无条件续帧。
 `cfg.anim_fps` 可在创建时设置帧率上限；默认 `0` 跟随显示器刷新率，非零有限值
 钳制到 1–240，并同时设置指针移动反馈上限；非有限值会输出诊断并被忽略。
-运行时可调用 `win.set_anim_fps()`，
-再用 `win.set_move_fps()` 单独调整指针移动反馈。它们只影响 `run()` 的按需调度，
+运行时 `win.set_anim_fps(fps)` 同时调整动画和指针移动上限，`win.set_move_fps(fps)` 可单独调整后者。
+两个方法将有限值限制到 1–240，传入 `0` 会设为 1。跟随显示器的默认值仅在构造时生效。它们只影响 `run()` 的按需调度，
 不会启动持续绘制，也不限制手动 `render()`。
 
 ```cpp
 aino::WindowConfig cfg;
-cfg.width = 1120; cfg.height = 720;
-cfg.min_width = 900; cfg.min_height = 600;
+cfg.width = 1120;
+cfg.height = 720;
+cfg.min_width = 900;
+cfg.min_height = 600;
 cfg.title = "aino";
 cfg.resizable = true;
 cfg.center = true;
@@ -224,8 +250,8 @@ t.set_tint(t.purple);
 win.set_theme(t);
 ```
 
-用 `set_tint()` 同步 `tint`、前景、焦点环和选中行颜色。
-只改 `primary` 不能更新所有控件。切换浅深色时，从新主题工厂创建主题，再应用保存的强调色选择。
+`set_tint()` 同步 `tint`、`tint_foreground`、`focus_ring` 和 `table_sel`。
+切换浅深色时，从新主题工厂创建主题，再应用保存的强调色选择。
 `set_theme()` 比较所有主题字段，值相同不会持续请求重绘。
 全部字段与尺寸见 [02](02-style-and-theme.md)。
 
@@ -239,7 +265,7 @@ win.set_theme(t);
 | 图标按钮被拉长 | 传入正方形 `Rect`；按钮不自动改变布局宽高 |
 | 滚动时状态变化 | 使用库滚动作用域，让组件 ID 按内容坐标生成；自定义动画使用稳定 ID |
 | 空闲持续绘制 | 检查显式动画帧请求、`set_animating(true)`、聚焦光标、spinner 与应用计时器 |
-| 文字被截断 | 用 `text_height()` 分配高度，绘制和测量使用相同 Style |
+| 文字被截断 | 排版时先扣除控件和内边距，再用相同的宽度和样式测量 `text_height()`。单行输入框的长内容随光标横向滚动 |
 
 ### CMake 集成和多窗口
 

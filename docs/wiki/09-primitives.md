@@ -1,14 +1,9 @@
 # 09 · 基础图元与度量
 
 所有坐标均为逻辑单位，内部处理 DPI。几何由 CPU 光栅化并使用覆盖率抗锯齿，
-颜色 alpha 与边缘覆盖率共同参与合成。完整交互示例见
-[primitives_demo.cpp](../../examples/primitives_demo.cpp)：
-
-```sh
-cmake --build build --config Release --target aino_primitives_demo
-```
-
-程序提供圆角、线宽、不透明度调整，浅深主题切换，以及可滚动的九组图元展示。
+颜色 alpha 与边缘覆盖率共同参与合成。
+[函数绘图示例](../../examples/function_viewer.cpp) 使用线段绘制坐标轴、网格与曲线。
+[组件画廊](../../examples/gallery.cpp) 的“卡片与列表”分类演示背景模糊与材质。
 
 ## 1. 几何
 
@@ -34,8 +29,10 @@ void draw_line(float x0, float y0, float x1, float y1, const Color& c, float wid
 例如：
 
 ```cpp
+const auto box = column.next(64);
 std::vector<aino::Vec2> diamond = {
-    {120, 24}, {168, 56}, {120, 88}, {72, 56},
+    {box.cx(), box.top()}, {box.right(), box.cy()},
+    {box.cx(), box.bottom()}, {box.left(), box.cy()},
 };
 ui.fill_polygon(diamond, ui.theme().tint);
 ```
@@ -53,28 +50,37 @@ if (!image.load("photo.png", &error)) {
     return 1;
 }
 // 在帧回调中：
-ui.draw_image(image, {24, 24, 120, 120});
+const auto preview = column.next(120);
+const float ratio = float(image.width) / float(image.height);
+ui.draw_image(image, aino::Ui::aspect_rect(preview, ratio));
 ```
 
 加载一次后可跨帧复用，失败时保留原图片并返回错误；支持 PNG、JPEG、BMP 和 GIF
 首帧，不支持 SVG。Windows 使用 WIC，macOS 使用 ImageIO；Linux 动态加载
-GdkPixbuf，缺少运行时或对应格式的 loader 时加载失败。图片以双线性缩放填满指定
-矩形，尊重裁剪、变换和 DPI；需要保持比例时先用 `Ui::aspect_rect` 计算矩形。
+GdkPixbuf，缺少运行时或对应格式的 loader 时加载失败。Android 尚未接入 `Image::load`。
+图片以双线性缩放填满指定矩形，尊重裁剪、变换和 DPI。
+需要保持比例时先用 `Ui::aspect_rect` 计算矩形。
 图片限定为每边不超过 16384 像素、总计不超过 67108864 像素。
 
 `WindowConfig::icon_path` 在 Windows 接受 `.ico`，macOS 接受系统支持的图片或
-`.icns`，Linux 接受 GdkPixbuf 支持的图片。窗口图标与文件图标是独立的：
+`.icns`，X11 接受 GdkPixbuf 支持的图片。Wayland 通过 `WindowConfig::app_id`
+匹配桌面入口。窗口图标与文件图标各自独立。
 Windows 文件图标需在构建时嵌入 ICO 资源；macOS Finder 图标需应用包和 ICNS；
-Linux 桌面入口需 `.desktop` 和图标文件。示例构建将 PNG 放到可执行文件旁，
-Windows 同时嵌入 ICO。Windows 资源也可以直接解码到 `Image`，不需要释放成文件：
+Linux 桌面入口需 `.desktop` 和图标文件。CMake 在 macOS 和 Linux 上把 PNG 复制到示例程序旁，
+在 Windows 上把 ICO 和 PNG 嵌入可执行文件。Windows 资源也可以直接解码到 `Image`，不需要释放成文件：
 `image.load_resource(2, &error)`；资源 ID 由应用的 `.rc` 文件定义，非 Windows 返回错误。
 `aino::executable_directory()` 可用于定位旁边的资源。
 
 ```cpp
-ui.fill_rect_s({24, 24, 120, 64}, ui.theme().tint, 12, .6f);
-ui.stroke_rect({160, 24, 120, 64}, ui.theme().tint, 12, 2);
-ui.fill_circle(320, 56, 24, ui.theme().orange);
-ui.draw_line(24, 110, 360, 130, ui.theme().label, 2);
+auto column = ui.vbox(area, 16);
+auto shapes = column.hbox(64, 16);
+ui.fill_rect_s(shapes.part(0, 3), ui.theme().tint, 12, .6f);
+ui.stroke_rect(shapes.part(1, 3), ui.theme().tint, 12, 2);
+const auto circle = shapes.part(2, 3);
+const float radius = std::min(circle.w, circle.h) * 0.375f;
+ui.fill_circle(circle.cx(), circle.cy(), radius, ui.theme().orange);
+const auto line = column.next(20);
+ui.draw_line(line.left(), line.top(), line.right(), line.bottom(), ui.theme().label, 2);
 ```
 
 ## 2. 渐变与边缘
@@ -134,12 +140,14 @@ void draw_mono_text(const std::string& text, float x, float y_top, const Color& 
                     float font_size, int weight = 400);
 ```
 
-正文默认字号 13、字重 400，`Style` 控制字号、字重、斜体、对齐、折行和行距。
+正文默认字号 13、字重 400，`Style` 控制字号、字重、对齐、折行和行距。
 `draw_text` 裁剪到当前有效裁剪区与传入盒子的交集。
 等宽文本以左上角定位，使用独立等宽字体通道。`draw_text` 与 `draw_mono_text` 都参与 `begin_measure()`：等宽文字的外接矩形按实测字宽 × 行高登记，因此用等宽字自绘的组件不需要额外补偿。
 
 `system_icon` 只绘制符号，不提供点击交互，尊重裁剪、颜色和变换。
-Windows 使用 Segoe Fluent Icons / MDL2，macOS 使用 SF Symbols；X11 从桌面系统图标主题读取 SVG/PNG，支持主题继承及 Adwaita/hicolor 回退，按传入颜色绘制 alpha mask。
+Windows 使用 Segoe Fluent Icons / MDL2，macOS 使用 SF Symbols。
+X11 和 Wayland 从桌面图标主题读取 SVG/PNG，支持主题继承及 Adwaita/hicolor 回退。
+Android 通过基础图元生成图标掩膜。
 Windows 逐字形尝试 Segoe Fluent Icons、Segoe MDL2 Assets；必要时从常见字体目录找到 `SegoeIcons.ttf`、
 `segmdl2.ttf` 并仅注册到本进程。图标不依赖下载或项目旁置字体，路径齐全也不等于字体一定包含该字形。
 成功结果按图标及像素尺寸缓存；加载失败返回 false 并记录诊断，在后续请求绘制时至多每秒重试，
@@ -163,9 +171,12 @@ Linux 使用运行时加载的 GdkPixbuf 和系统 SVG loader，不初始化 GTK
 测量与绘制必须使用相同的宽度、字体和折行选项。
 
 ```cpp
-const aino::Style style = aino::Style().wrap_text().line_spacing(3);
-const float height = ui.text_height(paragraph, box.w, style);
-ui.label(paragraph, {box.x, box.y, box.w, height}, style);
+aino::Style style;
+style.wrap_text();
+style.line_spacing(3);
+auto column = ui.vbox(box);
+const float height = ui.text_height(paragraph, column.rest().w, style);
+ui.label(paragraph, column.next(height), style);
 ```
 
 大块自定义内容可用 `begin_measure/end_measure` 测量外接矩形，见 [03](03-layout.md)。
