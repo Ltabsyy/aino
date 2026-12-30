@@ -49,15 +49,15 @@
 /**
  * @brief 库的修订版本整数。
  */
-#define AINO_VERSION_PATCH 7
+#define AINO_VERSION_PATCH 8
 /**
  * @brief 当前正式版本下的内部修订号。
  */
-#define AINO_VERSION_REVISION 2
+#define AINO_VERSION_REVISION 0
 /**
  * @brief 完整版本的字符串字面量。
  */
-#define AINO_VERSION "0.5.7.2"
+#define AINO_VERSION "0.5.8"
 
 #include <cstdint>
 #include <cstddef>

@@ -5,10 +5,10 @@
 
 ## 版本与发布说明
 
-最新正式版为 [v0.5.7](releases/v0.5.7.md)。主分支 [aino.hpp](../aino.hpp) 的 `AINO_VERSION` 为 `0.5.7.2`。
-第四段是头文件修订号。CMake 包使用三段版本号 `0.5.7`。
+最新正式版为 [v0.5.8](releases/v0.5.8.md)。[aino.hpp](../aino.hpp) 和 CMake 包的版本均为 `0.5.8`。
+头文件的内部修订号 `AINO_VERSION_REVISION` 在正式发布时归零。
 
-历史版本包括 [v0.5.6](releases/v0.5.6.md)、[Android 预览版 v0.5.6-android.1](releases/v0.5.6-android.1.md)
+历史版本包括 [v0.5.7](releases/v0.5.7.md)、[v0.5.6](releases/v0.5.6.md)、[Android 预览版 v0.5.6-android.1](releases/v0.5.6-android.1.md)
 和 [v0.5.4 发布说明与接口迁移](releases/v0.5.4.md)。
 
 ## 文档目录
